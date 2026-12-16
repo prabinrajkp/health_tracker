@@ -23,6 +23,11 @@ import { runBadgeEngine } from './services/badgeEngine'
 import { watchWidgetData, publishWidgets, scheduleWidgetPublish } from './services/widgetData'
 import { applyWidgetInbox } from './services/widgetInbox'
 import { recordMove, backAction, closeTopOverlay, getTrail, outsideAction, run } from './services/navigation'
+import { setUsageRecorder } from './services/llmApi'
+import { usageRecorder, pruneUsage } from './services/aiUsage'
+
+// Every AI attempt is logged on this phone: tokens, model, feature and outcome
+setUsageRecorder(usageRecorder)
 
 const STEP_SYNC_INTERVAL_MS = 30 * 60 * 1000 // 30 minutes
 const RESUME_PLAN_GAP_MS    = 60 * 1000      // switching apps and back should not replan every time
@@ -50,6 +55,7 @@ export default function App() {
     migrateSleepDatesV8().catch(console.error)   // undo v7 mis-convention; runs first
     migrateSleepDates().catch(console.error)
     migrateHistoricalScores().catch(console.error)
+    pruneUsage().catch(() => {})
     // Foods are seeded first, then tagged as drinks where the rules recognise them.
     // The first screen waits for this, so today's drinks total is right from the first render.
     const foodsReady = seedFoodDefaults(db).then(() => seedDrinkTags()).catch(console.error)

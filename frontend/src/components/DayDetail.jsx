@@ -10,6 +10,7 @@ import { getConfig, getDayEnergy } from '../api/client'
 import { planOn } from '../services/bodyGoal'
 import NetBreakdown from './NetBreakdown'
 import { generateHealthSummary } from '../services/llmApi'
+import { AiQuotaHint } from './AiUsage'
 import { weightsFromConfig, categoryMaxes, gradeFor, CATEGORY_COLORS } from '../services/scoreMeta'
 import { col } from '../services/theme'
 
@@ -255,6 +256,7 @@ export function DayDetailPanel({ score, diet, workout, sleep, yesterdayDiet, dat
               Generate health summary
             </button>
           )}
+          {hasAi && <div className="mt-2"><AiQuotaHint config={aiConfig} watch={summaryLoading} /></div>}
         </div>
       </div>
     </div>

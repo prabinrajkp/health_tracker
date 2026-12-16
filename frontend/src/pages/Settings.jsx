@@ -23,6 +23,7 @@ import { planNudges } from '../services/nudgePlanner'
 import NudgeSettings, { NudgeDeveloperStats } from '../components/NudgeSettings'
 import WidgetSettings from '../components/WidgetSettings'
 import ExerciseSettings from '../components/ExerciseSettings'
+import AiUsage from '../components/AiUsage'
 import { describeItem } from '../services/workoutItems'
 import { useGoBack, useBackClose } from '../hooks/useNavigation'
 import { version as APP_VERSION } from '../../package.json'
@@ -1202,6 +1203,7 @@ export default function Settings() {
               </button>
             </div>
           </div>
+          <AiUsage config={aiConfig} />
         </div>
       </div>
     )

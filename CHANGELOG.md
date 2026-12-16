@@ -2,6 +2,26 @@
 
 All notable changes to this project are documented here.
 
+## [v4.41] — 2026-12-16
+
+See how much AI you've used, and what's left today. See `docs/ai_usage_plan.md`.
+
+### Added
+- **AI usage in Settings → AI assistant** — tokens used this week by each feature (food lookups, nutrition fill, drink tagging, health summaries, exercise names, nudges), with failed attempts and answers that were cut short
+- **What's left today, in the unit each provider limits** — OpenRouter's free requests used and left, straight from OpenRouter for every device on the key, with the time it resets (5:30 AM in India). Groq's requests left for each model, and an estimate of its tokens over the last 24 hours
+- **Recent calls** — the last 20 AI attempts: when, which feature and model, tokens, and what happened ("Done", "Limit reached", "Key not accepted", "Cut short")
+- **A warning before it runs out** — when only a few requests are left, a short line says so beside Ask AI and on the health summary. Nothing is blocked
+- **Background nudges are counted too** — calls the background writer makes with the app closed join the log when the app next opens
+
+### Changed
+- **Fewer wasted requests** — a refused key, or OpenRouter's own daily cap, no longer tries every model in turn. A limit on one Groq model still lets the other one answer, and a busy provider behind one OpenRouter model still moves on to the next
+- **Clearer AI errors** — "AI is unavailable right now. OpenRouter: limit reached. Groq: the key was not accepted." instead of a technical message naming only the last model tried
+
+### Fixed
+- **A wrong key or a used-up limit sent up to 9 requests for one tap** — it now stops as soon as the reason applies to every model
+
+---
+
 ## [v4.40] — 2026-11-18
 
 Log any workout in your own words. See `docs/workout_logging_plan.md`.

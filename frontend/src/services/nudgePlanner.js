@@ -3,7 +3,7 @@
 // Booking first means a notification is safe before any network call starts.
 //
 // See docs/ai_nudges_plan.md §3.
-import { Capacitor, registerPlugin } from '@capacitor/core'
+import { Capacitor } from '@capacitor/core'
 import { LocalNotifications } from '@capacitor/local-notifications'
 import { format, subDays } from 'date-fns'
 import db from './db'
@@ -15,8 +15,9 @@ import {
   NUDGE_SCHEMA, BLOCKED, LINK_PATTERN, NUMBER_WORD_PATTERN, MAX_TITLE, MAX_BODY,
 } from './nudgeWriter'
 import { completeNudges, fetchFreeModels, setOpenRouterModels, hasLlmKey, nudgeRequests } from './llmApi'
+import { NudgeBackground } from './nativePlugins'
+import { drainBackgroundUsage } from './aiUsage'
 
-const NudgeBackground = registerPlugin('NudgeBackground')
 
 const BASE_ID  = 60       // 60–119 belong to the planner
 const MAX_IDS  = 60
@@ -116,6 +117,8 @@ async function run({ requestPermission = false, skipAi = false } = {}) {
   const now = new Date()
   const rows = await settle(now)
   const nativeCopies = native ? await consumeNativeCopies() : {}
+  // What the background writer spent while the app was closed joins the usage log
+  if (native) await drainBackgroundUsage()
   const [facts, config] = await Promise.all([buildFacts(now), configMap()])
 
   const rest = computeRest(rows, now, parse(config.nudge_off, []))

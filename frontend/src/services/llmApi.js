@@ -5,6 +5,7 @@
  * in Settings and reused from there — never hardcoded here.
  */
 
+import { Capacitor, CapacitorHttp } from '@capacitor/core'
 import { describeItem } from './workoutItems'
 
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
@@ -22,7 +23,7 @@ const OPENROUTER_MODELS = [
 let liveOpenRouterModels = null
 const openRouterModels = () => liveOpenRouterModels?.length ? liveOpenRouterModels : OPENROUTER_MODELS
 export function setOpenRouterModels(ids) { liveOpenRouterModels = ids }
-const GROQ_MODELS = [
+export const GROQ_MODELS = [
   // llama-3.3-70b-versatile and llama-3.1-8b-instant were shut down 2026-08-16
   'openai/gpt-oss-120b',
   'openai/gpt-oss-20b',
@@ -53,17 +54,85 @@ export async function fetchFreeModels() {
   return pickFreeModels((await res.json())?.data || [])
 }
 
-// Requests left today on free models, or null when OpenRouter does not say.
-export async function openRouterQuota(apiKey) {
+// ── Usage ─────────────────────────────────────────────────────────────────────
+// Every attempt, successful or not, is reported to a recorder the app sets at start
+// (services/aiUsage.js), so this file stays free of database code. Only numbers, the
+// model and the feature are reported: never the prompt or the answer.
+// See docs/ai_usage_plan.md.
+let recorder = null
+export function setUsageRecorder(r) { recorder = r }
+const report = (kind, row) => { try { recorder?.[kind]?.(row) } catch { /* recording never breaks a call */ } }
+
+const count = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Math.round(Number(v))) : 0)
+
+/** The token counts both providers put in every reply. */
+export function usageOf(data) {
+  const u = data?.usage || {}
+  return {
+    promptTokens:     count(u.prompt_tokens),
+    completionTokens: count(u.completion_tokens),
+    reasoningTokens:  count(u.completion_tokens_details?.reasoning_tokens ?? u.reasoning_tokens),
+    cachedTokens:     count(u.prompt_tokens_details?.cached_tokens),
+  }
+}
+
+const headerNumber = (h, name) => (h[name] != null && Number.isFinite(Number(h[name])) ? Number(h[name]) : null)
+
+/**
+ * Groq's limits for the model that answered. Its request headers always count the
+ * day, its token headers always count the minute. Null when the headers are missing,
+ * as they are to a web page's fetch.
+ */
+export function groqLimitsOf(headers = {}) {
+  const out = {
+    remainingRequests: headerNumber(headers, 'x-ratelimit-remaining-requests'),
+    limitRequests:     headerNumber(headers, 'x-ratelimit-limit-requests'),
+    resetRequests:     headers['x-ratelimit-reset-requests'] || null,
+    remainingTokensMinute: headerNumber(headers, 'x-ratelimit-remaining-tokens'),
+  }
+  return out.remainingRequests == null && out.limitRequests == null ? null : out
+}
+
+/**
+ * After a failed attempt: try the next model, or skip the rest of this provider.
+ *   401, 402, 403       the key, its credit or its budget: every model behind it fails
+ *   429 on Groq         that model's own allowance: Groq limits each model separately
+ *   429 on OpenRouter   from OpenRouter itself (no provider_code), its free-model cap
+ *                       covers every free model; from the provider behind one model, try the next
+ */
+export function nextStep(provider, status, body) {
+  if (status === 401 || status === 402 || status === 403) return 'provider'
+  if (status === 429 && provider === 'openrouter' && body?.error?.metadata?.provider_code == null) return 'provider'
+  return 'model'
+}
+
+const OPENROUTER_KEY_URL = OPENROUTER_URL.replace('/chat/completions', '/key')
+
+/** OpenRouter's own figures for the key: free requests today, and credit for paid keys. */
+export async function fetchOpenRouterKey(apiKey) {
   try {
-    const res = await fetchWithTimeout(OPENROUTER_URL.replace('/chat/completions', '/key'),
-      { headers: { Authorization: `Bearer ${apiKey}` } }, 10000)
+    const res = await fetchWithTimeout(OPENROUTER_KEY_URL, { headers: { Authorization: `Bearer ${apiKey}` } }, 10000)
     if (!res.ok) return null
-    const remaining = (await res.json())?.data?.free_model_daily_requests?.remaining
-    return typeof remaining === 'number' ? remaining : null
+    const data = (await res.json())?.data || {}
+    const free = data.free_model_daily_requests || {}
+    const snapshot = {
+      at: Date.now(),
+      used: typeof free.used === 'number' ? free.used : null,
+      limit: typeof free.limit === 'number' ? free.limit : null,
+      remaining: typeof free.remaining === 'number' ? free.remaining : null,
+      limitRemaining: typeof data.limit_remaining === 'number' ? data.limit_remaining : null,
+      isFreeTier: data.is_free_tier === true,
+    }
+    report('quota', snapshot)
+    return snapshot
   } catch {
     return null
   }
+}
+
+// Requests left today on free models, or null when OpenRouter does not say.
+export async function openRouterQuota(apiKey) {
+  return (await fetchOpenRouterKey(apiKey))?.remaining ?? null
 }
 
 const DEFAULT_TIMEOUT_MS = 45000
@@ -86,30 +155,77 @@ export function extractJson(text, opener = '{', closer = '}') {
   try { return JSON.parse(text.slice(start, end + 1)) } catch { return null }
 }
 
-async function callChat(url, apiKey, model, prompt, { temperature = 0.2, maxTokens, timeoutMs, extra = {} } = {}) {
-  const res = await fetchWithTimeout(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model,
-      temperature,
-      ...(maxTokens ? { max_tokens: maxTokens } : {}),
-      messages: [{ role: 'user', content: prompt }],
-      ...extra,
-    }),
-  }, timeoutMs)
-  if (!res.ok) {
-    const err = new Error(`${url.includes('groq') ? 'Groq' : 'OpenRouter'} ${model}: HTTP ${res.status}`)
-    err.status = res.status
+const lowerKeys = (h) => Object.fromEntries(Object.entries(h || {}).map(([k, v]) => [k.toLowerCase(), v]))
+
+/**
+ * One POST, returning status, headers and the parsed body. Groq calls on the phone go
+ * through Android's own networking: Groq does not expose its rate-limit headers to web
+ * pages, and native requests can read every header. Everything else uses fetch.
+ */
+async function post(url, apiKey, body, timeoutMs = DEFAULT_TIMEOUT_MS) {
+  const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` }
+  if (url.includes('groq') && Capacitor.isNativePlatform()) {
+    const res = await CapacitorHttp.request({
+      url, method: 'POST', headers, data: body, responseType: 'json',
+      connectTimeout: 20000, readTimeout: timeoutMs,
+    })
+    let data = res.data
+    if (typeof data === 'string') { try { data = JSON.parse(data) } catch { data = null } }
+    return { status: res.status, ok: res.status >= 200 && res.status < 300, headers: lowerKeys(res.headers), data }
+  }
+  const res = await fetchWithTimeout(url, { method: 'POST', headers, body: JSON.stringify(body) }, timeoutMs)
+  const read = {}
+  res.headers?.forEach?.((v, k) => { read[k.toLowerCase()] = v })
+  const data = await res.json().catch(() => null)
+  return { status: res.status, ok: res.ok, headers: read, data }
+}
+
+async function callChat(url, apiKey, model, prompt, { temperature = 0.2, maxTokens, timeoutMs, extra = {}, feature = 'other' } = {}) {
+  const provider = url.includes('groq') ? 'groq' : 'openrouter'
+  const label = provider === 'groq' ? 'Groq' : 'OpenRouter'
+  const started = Date.now()
+  const attempt = (row) => report('attempt', { feature, provider, model, ms: Date.now() - started, ...row })
+  const body = {
+    model,
+    temperature,
+    ...(maxTokens ? { max_tokens: maxTokens } : {}),
+    messages: [{ role: 'user', content: prompt }],
+    ...extra,
+  }
+  let res
+  try {
+    res = await post(url, apiKey, body, timeoutMs)
+  } catch (e) {
+    attempt({ ok: false, status: 0, finish: null, ...usageOf(null) })
+    const err = new Error(`${label} ${model}: ${e?.name === 'AbortError' ? 'timed out' : 'no connection'}`)
+    err.status = 0
+    err.provider = provider
     throw err
   }
-  const data = await res.json()
-  const content = data?.choices?.[0]?.message?.content
+  const groqLimits = provider === 'groq' ? groqLimitsOf(res.headers) : null
+  if (!res.ok) {
+    attempt({ ok: false, status: res.status, finish: null, ...usageOf(res.data), groqLimits })
+    const err = new Error(`${label} ${model}: HTTP ${res.status}`)
+    err.status = res.status
+    err.provider = provider
+    err.step = nextStep(provider, res.status, res.data)
+    throw err
+  }
+  const choice = res.data?.choices?.[0]
+  const content = choice?.message?.content
+  attempt({ ok: !!content, status: res.status, finish: choice?.finish_reason || null, ...usageOf(res.data), groqLimits })
   if (!content) throw new Error(`${model}: empty response`)
   return content
+}
+
+// The reason a provider gave up, in words, from its last failed attempt
+const FAILURE_WORDS = { 0: 'no connection, or it took too long', 401: 'the key was not accepted', 402: 'no credit left', 403: 'blocked by the key\'s limits', 429: 'limit reached' }
+export function describeFailure(errors) {
+  const last = {}
+  for (const e of errors) if (e?.provider) last[e.provider] = e
+  const parts = Object.entries(last).map(([p, e]) =>
+    `${p === 'groq' ? 'Groq' : 'OpenRouter'}: ${FAILURE_WORDS[e.status] || (e.status ? `error ${e.status}` : 'no answer')}`)
+  return parts.length ? `AI is unavailable right now. ${parts.join('. ')}.` : 'AI is unavailable right now.'
 }
 
 /**
@@ -118,22 +234,29 @@ async function callChat(url, apiKey, model, prompt, { temperature = 0.2, maxToke
  * or every OpenRouter model call fails (missing/invalid key, rate limit,
  * outage). Groq is never tried while OpenRouter is succeeding.
  */
-async function chatCompletion(prompt, config) {
+async function chatCompletion(prompt, config, feature = 'other') {
   const errors = []
-  if (config?.openrouter_api_key) {
-    for (const model of openRouterModels()) {
-      try { return await callChat(OPENROUTER_URL, config.openrouter_api_key, model, prompt) }
-      catch (e) { errors.push(e.message) }
+  const tryEach = async (url, key, models) => {
+    for (const model of models) {
+      try { return await callChat(url, key, model, prompt, { feature }) }
+      catch (e) {
+        errors.push(e)
+        // A key that is refused, or OpenRouter's own daily cap, fails every model alike
+        if (e.step === 'provider') break
+      }
     }
+    return null
+  }
+  if (config?.openrouter_api_key) {
+    const text = await tryEach(OPENROUTER_URL, config.openrouter_api_key, openRouterModels())
+    if (text) return text
   }
   if (config?.groq_api_key) {
-    for (const model of GROQ_MODELS) {
-      try { return await callChat(GROQ_URL, config.groq_api_key, model, prompt) }
-      catch (e) { errors.push(e.message) }
-    }
+    const text = await tryEach(GROQ_URL, config.groq_api_key, GROQ_MODELS)
+    if (text) return text
   }
   if (!errors.length) throw new Error('No AI provider configured — add an API key in Settings')
-  throw new Error(`All AI providers failed — ${errors[errors.length - 1]}`)
+  throw new Error(describeFailure(errors))
 }
 
 // ── Nudge copy ────────────────────────────────────────────────────────────────
@@ -177,7 +300,7 @@ export async function completeNudges(prompt, schema, config) {
     }
     try {
       const { model, messages, temperature, max_tokens, ...extra } = r.body
-      const text = await callChat(r.url, key, model, prompt, { temperature, maxTokens: max_tokens, timeoutMs: NUDGE_TIMEOUT_MS, extra })
+      const text = await callChat(r.url, key, model, prompt, { temperature, maxTokens: max_tokens, timeoutMs: NUDGE_TIMEOUT_MS, extra, feature: 'nudges' })
       return { text, provider: r.keyName, model }
     } catch (e) {
       reasons.push(r.keyName === 'openrouter' && e.status === 404 ? 'no_private_model' : e.status === 429 ? 'rate_limited' : 'failed')
@@ -346,7 +469,7 @@ ${workout?.workout_items?.length ? `  Exercise: ${workout.workout_items.map(i =>
 }
 
 export async function generateHealthSummary(data, config) {
-  return await chatCompletion(buildHealthSummaryPrompt(data), config)
+  return await chatCompletion(buildHealthSummaryPrompt(data), config, 'health_summary')
 }
 
 const num = (v) => (v == null || isNaN(Number(v)) ? null : Math.max(0, Math.round(Number(v) * 10) / 10))
@@ -372,7 +495,7 @@ function normaliseSingle(json, fallbackName) {
 
 /** Analyzes one food (existing or newly added) — points, category, ideal portions, macros. */
 export async function analyzeFoodWithAI(foodName, config) {
-  const text   = await chatCompletion(singleFoodPrompt(foodName), config)
+  const text   = await chatCompletion(singleFoodPrompt(foodName), config, 'food_lookup')
   const result = normaliseSingle(extractJson(text), foodName)
   if (!result) throw new Error("Couldn't parse the AI response — try again")
   return result
@@ -386,7 +509,7 @@ export async function bulkAnalyzeFoodsWithAI(labels, config, onProgress) {
   const results = new Map()
   for (let i = 0; i < labels.length; i += BULK_BATCH_SIZE) {
     const batch = labels.slice(i, i + BULK_BATCH_SIZE)
-    const text  = await chatCompletion(bulkFoodsPrompt(batch), config)
+    const text  = await chatCompletion(bulkFoodsPrompt(batch), config, 'food_bulk')
     const json  = extractJson(text, '[', ']')
     if (Array.isArray(json)) {
       for (const row of json) {
@@ -430,7 +553,7 @@ export async function bulkTagDrinksWithAI(labels, config, onProgress) {
   const results = new Map()
   for (let i = 0; i < labels.length; i += BULK_BATCH_SIZE) {
     const batch = labels.slice(i, i + BULK_BATCH_SIZE)
-    const text  = await chatCompletion(bulkDrinksPrompt(batch), config)
+    const text  = await chatCompletion(bulkDrinksPrompt(batch), config, 'drink_tags')
     const json  = extractJson(text, '[', ']')
     if (Array.isArray(json)) {
       for (const row of json) {
@@ -486,6 +609,6 @@ export function parseExerciseMapping(text, names, validIds) {
 
 export async function mapExercisesWithAI(names, library, config) {
   if (!names.length) return {}
-  const text = await chatCompletion(exerciseMappingPrompt(names, library), config)
+  const text = await chatCompletion(exerciseMappingPrompt(names, library), config, 'exercise_names')
   return parseExerciseMapping(text, names, new Set(library.map(e => e.id)))
 }

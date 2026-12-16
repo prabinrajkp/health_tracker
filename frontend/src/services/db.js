@@ -80,6 +80,13 @@ db.version(7).stores({
   nudge_log: '++id, key, date, status, trigger, at',
 })
 
+// Each AI attempt: tokens, model, feature and outcome. Numbers only, never the prompt
+// or the answer. Kept 90 days on this phone, and left out of backups.
+// See docs/ai_usage_plan.md.
+db.version(8).stores({
+  ai_usage: '++id, at, utcDay, provider, feature',
+})
+
 export const DEFAULT_WEIGHTS = {
   diet_max: 35, workout_max: 35, sleep_max: 30,
   diet: {

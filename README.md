@@ -128,6 +128,7 @@ Eight widgets, each with one job, in the app's own colours and following its Lig
 - **You:** name, body & goal (Lose, Keep or Gain, pace, Build muscle, height, age, activity, target weight, hide calorie numbers, optional active calories from Health Connect), water goal and glass size, theme
 - **Scoring:** one screen for category maximums, workout points and step targets, sleep, fasting and penalties, with Reset to defaults
 - **Food & AI:** custom foods with points, ideal portions and nutrition; optional AI key. Foods not logged for more than 7 days move to an archive to keep the list short. They can be restored, still appear in Add Meal search, and come back by themselves when logged. Each food can be marked as a drink with its mL per portion
+- **AI assistant:** your OpenRouter and Groq keys, and **AI usage**: tokens used this week by feature, what each provider says is left today (OpenRouter's free requests; each Groq model's requests and approximate tokens), and the last 20 attempts. Counted on the phone, numbers only
 - **Widgets:** a preview of each, with an Add button that places it on the home screen
 - **Reminders & data:** Quiet / Standard / Coach notification level, reminder times, optional AI-written nudges with a view of exactly what is sent, recent nudges with why each was sent and helpful or not buttons, Excel export, JSON backup and restore, tutorial
 
@@ -161,14 +162,14 @@ The script will:
 
 **Option A — USB (fastest):**
 ```bash
-adb install health-quest-v4.40-debug.apk
+adb install health-quest-v4.41-debug.apk
 ```
 
 **Option B — WiFi (same network):**
 ```bash
 python3 -m http.server 9999 --directory .
 ```
-Then open `http://<your-pc-ip>:9999/health-quest-v4.40-debug.apk` on your phone and tap to install.
+Then open `http://<your-pc-ip>:9999/health-quest-v4.41-debug.apk` on your phone and tap to install.
 
 > Settings → Apps → Install unknown apps → enable for your browser
 

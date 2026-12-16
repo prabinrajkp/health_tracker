@@ -3,6 +3,7 @@ import { format } from 'date-fns'
 import toast from 'react-hot-toast'
 import { Search, Plus, Minus, X, Sparkles, Loader2, Star, Clock, Check, ChevronDown, Pencil, RotateCcw } from 'lucide-react'
 import BottomSheet from './BottomSheet'
+import { AiQuotaHint } from './AiUsage'
 import { useBackClose } from '../hooks/useNavigation'
 import { MEAL_TYPES, MEAL_META, defaultCategoryForTime } from '../constants/mealMeta'
 import { getDiet, saveDiet, getConfig } from '../api/client'
@@ -83,7 +84,7 @@ function mealDisplayName(meal, mealNames) {
 // ── Step: recommendations + search + AI fallback ────────────────────────────
 function BrowseStep({
   hideCalories,
-  category, foods, query, setQuery, results, aiLoading, aiConfigured, onAskAi,
+  category, foods, query, setQuery, results, aiLoading, aiConfigured, onAskAi, aiHint,
   frequentMeals, recentMeals, recentFoods, favorites, yesterdayMeal, mealNames,
   onPickFood, onLogWholeMeal, onToggleFavorite, onRenameMeal, searchInputRef,
 }) {
@@ -220,6 +221,7 @@ function BrowseStep({
             {!aiConfigured && (
               <p className="text-sm text-text-secondary">Add a free API key in Settings → AI assistant to enable this</p>
             )}
+            {aiConfigured && aiHint}
           </div>
         </div>
       )}
@@ -549,6 +551,7 @@ export default function AddMealFlow({ open, presetCategory, onClose, onLogged })
         <BrowseStep hideCalories={hideCalories}
           category={category} foods={foods} query={query} setQuery={setQuery} results={results}
           aiLoading={aiLoading} aiConfigured={aiConfigured} onAskAi={askAi}
+          aiHint={<AiQuotaHint config={aiConfig} watch={aiLoading} />}
           frequentMeals={frequentMeals} recentMeals={recentMeals} recentFoods={recentFoods} favorites={favorites}
           yesterdayMeal={yesterdayMeal} mealNames={mealNames}
           onPickFood={addPickedFood} onLogWholeMeal={logWholeMeal}

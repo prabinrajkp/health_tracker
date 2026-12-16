@@ -36,6 +36,8 @@ public class NudgeWorker extends Worker {
     static final String KEY_BUNDLE = "bundle";
     static final String KEY_COPIES = "copies";
     static final String KEY_ALARMS = "alarms";
+    static final String KEY_USAGE = "usage";   // each attempt, for the app's usage log
+    private static final int MAX_USAGE_ROWS = 50;
     static final String KEY_TAP_ROUTE = "tap_route";
     static final String KEY_TAP_KEY = "tap_key";
     private static final String KEY_CALL_DAY = "call_day";
@@ -88,17 +90,67 @@ public class NudgeWorker extends Worker {
             String key = keys.optString(keyName);
             if (key.isEmpty()) continue;
             if ("openrouter".equals(keyName) && !openRouterHasQuota(key)) continue;
+            long started = System.currentTimeMillis();
+            String model = modelOf(request.optString("body"));
             try {
-                String response = post(request.optString("url"), key, request.optString("body"));
-                JSONArray choices = new JSONObject(response).optJSONArray("choices");
-                JSONObject message = choices == null ? null : choices.getJSONObject(0).optJSONObject("message");
-                String content = message == null ? null : message.optString("content");
-                if (content != null && !content.isEmpty()) return content;
+                Reply reply = post(request.optString("url"), key, request.optString("body"));
+                JSONObject json = reply.body.isEmpty() ? new JSONObject() : new JSONObject(reply.body);
+                JSONArray choices = json.optJSONArray("choices");
+                JSONObject choice = choices == null ? null : choices.optJSONObject(0);
+                JSONObject message = choice == null ? null : choice.optJSONObject("message");
+                String content = message == null || message.isNull("content") ? null : message.optString("content");
+                boolean ok = reply.status == 200 && content != null && !content.isEmpty();
+                logAttempt(keyName, model, reply.status, ok, choice == null ? null : choice.optString("finish_reason", null),
+                    json.optJSONObject("usage"), reply, started);
+                if (ok) return content;
             } catch (Exception e) {
+                logAttempt(keyName, model, 0, false, null, null, null, started);
                 // Try the next provider
             }
         }
         return null;
+    }
+
+    private static String modelOf(String body) {
+        try {
+            return new JSONObject(body).optString("model");
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    // One attempt for the app's usage log: numbers, model and outcome only, never text
+    private void logAttempt(String provider, String model, int status, boolean ok, String finish,
+                            JSONObject usage, Reply reply, long started) {
+        try {
+            SharedPreferences prefs = prefs(getApplicationContext());
+            JSONArray rows = new JSONArray(prefs.getString(KEY_USAGE, "[]"));
+            while (rows.length() >= MAX_USAGE_ROWS) rows.remove(0);
+            JSONObject row = new JSONObject()
+                .put("at", started).put("provider", provider).put("model", model)
+                .put("status", status).put("ok", ok).put("ms", System.currentTimeMillis() - started);
+            if (finish != null) row.put("finish", finish);
+            if (usage != null) {
+                JSONObject reasoning = usage.optJSONObject("completion_tokens_details");
+                JSONObject cached = usage.optJSONObject("prompt_tokens_details");
+                row.put("promptTokens", usage.optInt("prompt_tokens"))
+                    .put("completionTokens", usage.optInt("completion_tokens"))
+                    .put("reasoningTokens", reasoning == null ? 0 : reasoning.optInt("reasoning_tokens"))
+                    .put("cachedTokens", cached == null ? 0 : cached.optInt("cached_tokens"));
+            }
+            // Groq's limits for the model that answered: requests per day, tokens per minute
+            if (reply != null && "groq".equals(provider) && reply.remainingRequests != null) {
+                JSONObject limits = new JSONObject().put("remainingRequests", reply.remainingRequests);
+                if (reply.limitRequests != null) limits.put("limitRequests", reply.limitRequests);
+                if (reply.resetRequests != null) limits.put("resetRequests", reply.resetRequests);
+                if (reply.remainingTokens != null) limits.put("remainingTokensMinute", reply.remainingTokens);
+                row.put("groqLimits", limits);
+            }
+            rows.put(row);
+            prefs.edit().putString(KEY_USAGE, rows.toString()).apply();
+        } catch (Exception e) {
+            // A lost usage row never stops a nudge
+        }
     }
 
     private boolean openRouterHasQuota(String key) {
@@ -187,7 +239,24 @@ public class NudgeWorker extends Worker {
         return c;
     }
 
-    private static String post(String url, String key, String body) throws Exception {
+    /** A reply's status, body and, from Groq, its rate-limit headers. */
+    static final class Reply {
+        int status;
+        String body = "";
+        Long remainingRequests, limitRequests, remainingTokens;
+        String resetRequests;
+    }
+
+    private static Long headerLong(HttpURLConnection c, String name) {
+        String v = c.getHeaderField(name);
+        try {
+            return v == null ? null : Long.parseLong(v.trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static Reply post(String url, String key, String body) throws Exception {
         HttpURLConnection c = open(url, key);
         c.setRequestMethod("POST");
         c.setDoOutput(true);
@@ -195,8 +264,15 @@ public class NudgeWorker extends Worker {
         try (OutputStream out = c.getOutputStream()) {
             out.write(body.getBytes(StandardCharsets.UTF_8));
         }
-        if (c.getResponseCode() != 200) throw new IllegalStateException("HTTP " + c.getResponseCode());
-        return read(c.getInputStream());
+        Reply reply = new Reply();
+        reply.status = c.getResponseCode();
+        reply.remainingRequests = headerLong(c, "x-ratelimit-remaining-requests");
+        reply.limitRequests = headerLong(c, "x-ratelimit-limit-requests");
+        reply.remainingTokens = headerLong(c, "x-ratelimit-remaining-tokens");
+        reply.resetRequests = c.getHeaderField("x-ratelimit-reset-requests");
+        InputStream in = reply.status >= 400 ? c.getErrorStream() : c.getInputStream();
+        if (in != null) reply.body = read(in);
+        return reply;
     }
 
     private static String read(InputStream in) throws Exception {

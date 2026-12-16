@@ -72,6 +72,16 @@ public class NudgeBackgroundPlugin extends Plugin {
         call.resolve(result);
     }
 
+    // What the background writer spent, for the app's usage log, then cleared
+    @PluginMethod
+    public void consumeUsage(PluginCall call) {
+        SharedPreferences prefs = NudgeWorker.prefs(getContext());
+        JSObject result = new JSObject();
+        result.put("usage", prefs.getString(NudgeWorker.KEY_USAGE, "[]"));
+        prefs.edit().remove(NudgeWorker.KEY_USAGE).apply();
+        call.resolve(result);
+    }
+
     @PluginMethod
     public void consumeTap(PluginCall call) {
         SharedPreferences prefs = NudgeWorker.prefs(getContext());
