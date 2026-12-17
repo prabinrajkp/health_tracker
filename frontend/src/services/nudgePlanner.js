@@ -26,7 +26,7 @@ const PLAN_SCHEMA  = '3'
 const KEEP_DAYS    = 90
 const COPY_MAX_SLOTS = 8
 const RECENT_MESSAGES = 5
-const MODEL_REFRESH_MS = 7 * 86400000
+const MODEL_REFRESH_MS = 86400000   // free models come and go: a model in last week's list can be gone
 const today = (now = new Date()) => format(now, 'yyyy-MM-dd')
 
 async function configMap() {
@@ -268,7 +268,7 @@ export async function consumeNativeTap() {
 }
 
 // ── Model list ────────────────────────────────────────────────────────────────
-// Free models come and go, so the list is refreshed at most once a week.
+// Free models come and go, so the list is refreshed at most once a day.
 export async function refreshModelList() {
   const config = await configMap()
   const cached = parse(config.openrouter_models, null)

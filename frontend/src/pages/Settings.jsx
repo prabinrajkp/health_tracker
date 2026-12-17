@@ -1169,10 +1169,10 @@ export default function Settings() {
               {hasLlmKey(aiConfig) && <span className="badge-success">Connected</span>}
             </div>
             <p className="text-xs text-text-muted leading-relaxed">
-              Paste a free API key once and "Ask AI" (in Custom Meal Options) fills points +
-              nutrition automatically — no more copy-pasting into ChatGPT. OpenRouter is used
-              first; Groq only steps in if OpenRouter has no key or is unavailable. Get a free
-              key from{' '}
+              Paste a free API key once and Ask AI fills in a food's points and nutrition, names your
+              exercises, writes the health summary and, if you turn it on, your nudges. With both keys,
+              Groq is tried first because it answers in about a second; OpenRouter steps in if Groq
+              has no key or is unavailable. Get a free key from{' '}
               <a className="underline" href="https://openrouter.ai/keys" target="_blank" rel="noreferrer">OpenRouter</a>
               {' '}or{' '}
               <a className="underline" href="https://console.groq.com/keys" target="_blank" rel="noreferrer">Groq</a>.
@@ -1180,14 +1180,14 @@ export default function Settings() {
             <div className="space-y-2">
               <div>
                 <div className="flex items-center gap-1.5 mb-1">
-                  <p className="text-sm text-text-secondary">OpenRouter API key · used first</p>
+                  <p className="text-sm text-text-secondary">OpenRouter API key · backup</p>
                 </div>
                 <input type={showKeys ? 'text' : 'password'} className="input text-xs font-mono" placeholder="sk-or-v1-…"
                   value={openrouterKey} onChange={e => setOpenrouterKey(e.target.value)} autoComplete="off" />
               </div>
               <div>
                 <div className="flex items-center gap-1.5 mb-1">
-                  <p className="text-sm text-text-secondary">Groq API key · backup</p>
+                  <p className="text-sm text-text-secondary">Groq API key · used first</p>
                 </div>
                 <input type={showKeys ? 'text' : 'password'} className="input text-xs font-mono" placeholder="gsk_…"
                   value={groqKey} onChange={e => setGroqKey(e.target.value)} autoComplete="off" />

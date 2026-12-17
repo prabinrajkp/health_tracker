@@ -42,7 +42,7 @@ const clockTime = (date) => date.toLocaleTimeString([], { hour: 'numeric', minut
 export function outcomeOf(row) {
   if (row.ok) return row.finish === 'length' ? 'Cut short' : 'Done'
   switch (row.status) {
-    case 0: return 'No connection'
+    case 0: return row.finish === 'timeout' ? 'Took too long' : 'No connection'
     case 200: return 'Empty reply'
     case 401: return 'Key not accepted'
     case 402: return 'No credit'

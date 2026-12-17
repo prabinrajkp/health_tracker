@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented here.
 
+## [v4.42] — 2026-12-17
+
+Fixes AI features that were failing or taking minutes, found by testing every model with real keys. See the follow-up in `docs/ai_usage_plan.md`.
+
+### Fixed
+- **Ask AI no longer waits minutes, then fails** — the first two free OpenRouter models took 2 to 3 minutes for one food lookup, and the wait ended as "No connection". Models are now tried fastest first, at most four per provider, 25 seconds each and one minute in all
+- **AI thinks less, so answers come back faster and use far fewer tokens** — a food lookup took 316 to 2,868 tokens, mostly thinking. Reasoning is now turned down on every call: on Groq about 1 second and 100 tokens, and OpenRouter models that insist on thinking are asked again at a low effort
+- **A busy model no longer ends the search** — a "temporarily busy" answer from one OpenRouter model was read as your daily limit being used up, so the other models were never tried. Only the account's own limit now stops OpenRouter
+- **Nudges were being cut off** — AI-written nudges for a full day ran past their 500-token limit, so Groq rejected the answer. The limit is now 1,000, and all eight messages came back in every test
+- **A model that no longer exists is skipped** — the free model list is refreshed daily instead of weekly, and a model OpenRouter reports as gone is not tried again that session
+- **Slow answers are named** — a call that took too long shows "Took too long" instead of "No connection"
+
+### Changed
+- **Groq is tried first when both keys are set** — it answered every feature in under a second, where free OpenRouter models took 2 to 200 seconds. OpenRouter is the fallback. Settings → AI assistant says so
+- **Duplicate and slow models are dropped from the list** — "~" alias entries that repeated another model, and models that can't be sped up, are no longer tried first
+
+---
+
 ## [v4.41] — 2026-12-16
 
 See how much AI you've used, and what's left today. See `docs/ai_usage_plan.md`.

@@ -301,3 +301,26 @@ Everything that needs a real key:
 - the background worker's queue on a real run;
 - whether nudges are cut short.
 
+---
+
+## Follow-up: live test with real keys, 2026-12-17
+
+A phone running v4.41 showed Ask AI failing, with every attempt logged as "No connection". Replaying the app's own requests against both providers with dev keys found:
+
+| Finding | Evidence | Change |
+|---|---|---|
+| The first two OpenRouter models were far too slow | `flint-latest` took 128 s and `flint-v1.1` 203 s for "dal", against a 45 s timeout. They can't have reasoning switched off, and a low effort doesn't help (174 s). Android also drops connections while the screen is off, so a long wait ended as "No connection" | Models are ranked: measured-fast first (`glm-5.3`, `nemotron`, the two Gemma), `~` aliases dropped, slow ones last. At most 4 tried per provider, 25 s each, 60 s in all |
+| Free models spent most of their output on thinking | "dal" cost 316–341 tokens on Groq and 519–2,868 on OpenRouter | Groq: `reasoning_effort: low` (72–134 tokens, 0.6 s). OpenRouter: reasoning off, retried at low effort for models that refuse (nemotron 13 s to 1.1 s, glm 8.8 s to 2.2 s) |
+| **My v4.41 retry rule misread OpenRouter's real 429** | The real upstream 429 carries `provider_name`, `provider_error_code` and `limit_source: upstream_provider_shared_pool`, not `provider_code`. Gemma and GLM returned it with 35+ requests to spare | An upstream 429 now moves to the next model. Only a 429 without those fields means OpenRouter's own cap |
+| Groq is much faster | 0.6 to 1.2 s on every feature, against 2 to 200 s | Interactive calls try Groq first when both keys are set. OpenRouter is the fallback |
+| The model list was stale | A model in the phone's cached list (`muse-ember`) no longer existed (404). The free list changed three times in a few weeks | List refreshed daily instead of weekly, and a model that returns 404 is skipped for the session |
+| **Nudges were being cut off (audit issue 3, confirmed)** | With 500 tokens and strict JSON, **both Groq models returned a 400** on an 8-message request. With a low effort `gpt-oss-20b` passes; `gpt-oss-120b` still stopped at 7 of 8 | Low effort, and the limit raised to 1,000. 6 of 6 runs then returned 8 of 8 |
+| Timeouts were logged as "No connection" | `AbortError` and a lost connection both gave status 0 | A timeout is now "Took too long" in the log and in the message |
+
+Items this settles from the plan:
+- **Groq's headers on a successful reply:** readable through the native path. The app's own call returned `88 of 100` requests left and a reset of `2h52m48s`, and the usage log and card showed them.
+- **Groq's daily request cap:** 100 for `gpt-oss-120b`, as the published table says. The daily token cap is still unconfirmed.
+- **Free OpenRouter models and data policy:** `nemotron` is excluded when prompts must not be retained ("Free model training"), while `glm-5.3` passes. The nudge route therefore has one working fast OpenRouter model.
+
+Still unchecked: OpenRouter's own-cap 429 (it needs an exhausted account), and whether calling `/api/v1/key` counts against anything.
+

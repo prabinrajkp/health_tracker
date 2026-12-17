@@ -14,15 +14,42 @@ const GROQ_URL       = 'https://api.groq.com/openai/v1/chat/completions'
 // Ordered fallbacks — free-tier models get deprecated/renamed over time, so a
 // single call tries each in turn before giving up on that provider. This list is
 // only a starting value: refreshed from OpenRouter once a key is set (see below).
+// Order measured on 2026-12-17 with this app's own food-lookup request: glm-5.3 and
+// nemotron answer in 1 to 10 s; Gemma is quick when its shared pool has room.
 const OPENROUTER_MODELS = [
+  'z-ai/glm-5.3:free',
+  'nvidia/nemotron-3.5-super-vl:free',
   'google/gemma-4-31b-it:free',
   'google/gemma-4-26b-a4b-it:free',
-  'nvidia/nemotron-3.5-super-vl:free',
-  'liquid/lfm-2.5-2.6b:free',
 ]
+// Tried first, in this order, whatever order OpenRouter lists them in
+const PREFERRED_MODELS = OPENROUTER_MODELS
+// Reasoning models that cannot be switched off and ignore a low effort: the Flint models took
+// 128 to 203 s for one food lookup, so they only run after everything else
+const SLOW_MODEL = /flint/i
+
+/** Free models in the order to try them: preferred first, slow last, aliases removed. */
+export function rankModels(ids = []) {
+  const unique = [...new Set(ids)].filter(id => !id.startsWith('~'))   // "~x/y-latest" repeats x/y
+  const rank = (id) => (PREFERRED_MODELS.includes(id) ? PREFERRED_MODELS.indexOf(id) : SLOW_MODEL.test(id) ? 1000 : 100)
+  return unique.map((id, i) => ({ id, i })).sort((a, b) => rank(a.id) - rank(b.id) || a.i - b.i).map(x => x.id)
+}
+
 let liveOpenRouterModels = null
-const openRouterModels = () => liveOpenRouterModels?.length ? liveOpenRouterModels : OPENROUTER_MODELS
-export function setOpenRouterModels(ids) { liveOpenRouterModels = ids }
+const unavailable = new Set()   // models OpenRouter said no longer exist, skipped until the app restarts
+const openRouterModels = () => {
+  const ranked = rankModels(liveOpenRouterModels?.length ? liveOpenRouterModels : OPENROUTER_MODELS)
+  const live = ranked.filter(id => !unavailable.has(id))
+  return (live.length ? live : ranked).slice(0, MAX_TRIES)
+}
+export function setOpenRouterModels(ids) { liveOpenRouterModels = rankModels(ids) }
+
+// Models tried per provider, and the time one question may take in all. A free model that
+// is slow or busy is not worth minutes of waiting: Android also drops network connections
+// while the screen is off, which turned a long wait into "No connection".
+const MAX_TRIES        = 4
+const ATTEMPT_TIMEOUT  = 25000
+const CALL_BUDGET_MS   = 60000
 export const GROQ_MODELS = [
   // llama-3.3-70b-versatile and llama-3.1-8b-instant were shut down 2026-08-16
   'openai/gpt-oss-120b',
@@ -93,18 +120,42 @@ export function groqLimitsOf(headers = {}) {
   return out.remainingRequests == null && out.limitRequests == null ? null : out
 }
 
+// An OpenRouter 429 that comes from the provider behind one model carries that provider's
+// details: provider_name, provider_error_code, or a limit_source starting "upstream"
+// (seen 2026-12-17: Google AI Studio, "upstream_provider_shared_pool"). One without them is
+// OpenRouter's own free-model cap, which covers every free model.
+const isUpstream = (meta = {}) =>
+  !!(meta.provider_name || meta.provider_code || meta.provider_error_code || /^upstream/.test(meta.limit_source || ''))
+
 /**
  * After a failed attempt: try the next model, or skip the rest of this provider.
  *   401, 402, 403       the key, its credit or its budget: every model behind it fails
  *   429 on Groq         that model's own allowance: Groq limits each model separately
- *   429 on OpenRouter   from OpenRouter itself (no provider_code), its free-model cap
- *                       covers every free model; from the provider behind one model, try the next
+ *   429 on OpenRouter   from OpenRouter itself, its free-model cap covers every free model;
+ *                       from the provider behind one model, try the next
  */
 export function nextStep(provider, status, body) {
   if (status === 401 || status === 402 || status === 403) return 'provider'
-  if (status === 429 && provider === 'openrouter' && body?.error?.metadata?.provider_code == null) return 'provider'
+  if (status === 429 && provider === 'openrouter' && !isUpstream(body?.error?.metadata)) return 'provider'
   return 'model'
 }
+
+// ── Reasoning ─────────────────────────────────────────────────────────────────
+// Free models are reasoning models, and left alone they spend hundreds to thousands of
+// tokens thinking about a food lookup: "dal" took 316 to 341 tokens on Groq and 519 to
+// 2,868 on OpenRouter, up to 203 s. Measured 2026-12-17: Groq reasoning_effort "low" gives
+// 72 to 134 tokens in 0.6 s. On OpenRouter, switching reasoning off takes nemotron from
+// 13 s to 1.1 s; models that insist on reasoning refuse that with a 400, and are retried
+// with a low effort, which helps glm-5.3 (8.8 s to 2.2 s).
+const reasoningMode = new Map()   // OpenRouter model → 'off' or 'low', learned this session
+
+export function reasoningFor(provider, model) {
+  if (provider === 'groq') return /gpt-oss/.test(model) ? { reasoning_effort: 'low' } : {}
+  return { reasoning: reasoningMode.get(model) === 'low' ? { effort: 'low' } : { enabled: false } }
+}
+export const LOW_REASONING = { reasoning: { effort: 'low' } }
+
+const reasoningMandatory = (status, data) => status === 400 && /reasoning is mandatory/i.test(data?.error?.message || '')
 
 const OPENROUTER_KEY_URL = OPENROUTER_URL.replace('/chat/completions', '/key')
 
@@ -180,7 +231,7 @@ async function post(url, apiKey, body, timeoutMs = DEFAULT_TIMEOUT_MS) {
   return { status: res.status, ok: res.ok, headers: read, data }
 }
 
-async function callChat(url, apiKey, model, prompt, { temperature = 0.2, maxTokens, timeoutMs, extra = {}, feature = 'other' } = {}) {
+async function callChat(url, apiKey, model, prompt, { temperature = 0.2, maxTokens, timeoutMs, extra, feature = 'other', retried = false } = {}) {
   const provider = url.includes('groq') ? 'groq' : 'openrouter'
   const label = provider === 'groq' ? 'Groq' : 'OpenRouter'
   const started = Date.now()
@@ -190,24 +241,33 @@ async function callChat(url, apiKey, model, prompt, { temperature = 0.2, maxToke
     temperature,
     ...(maxTokens ? { max_tokens: maxTokens } : {}),
     messages: [{ role: 'user', content: prompt }],
-    ...extra,
+    // Callers that build the whole body (nudges) pass their own reasoning setting
+    ...(extra || reasoningFor(provider, model)),
   }
   let res
   try {
     res = await post(url, apiKey, body, timeoutMs)
   } catch (e) {
-    attempt({ ok: false, status: 0, finish: null, ...usageOf(null) })
-    const err = new Error(`${label} ${model}: ${e?.name === 'AbortError' ? 'timed out' : 'no connection'}`)
+    const timedOut = e?.name === 'AbortError'
+    attempt({ ok: false, status: 0, finish: timedOut ? 'timeout' : null, ...usageOf(null) })
+    const err = new Error(`${label} ${model}: ${timedOut ? 'timed out' : 'no connection'}`)
     err.status = 0
+    err.timedOut = timedOut
     err.provider = provider
     throw err
   }
   const groqLimits = provider === 'groq' ? groqLimitsOf(res.headers) : null
   if (!res.ok) {
     attempt({ ok: false, status: res.status, finish: null, ...usageOf(res.data), groqLimits })
+    // A model that insists on reasoning refuses it being switched off: ask again for a low effort
+    if (provider === 'openrouter' && !extra && !retried && reasoningMandatory(res.status, res.data)) {
+      reasoningMode.set(model, 'low')
+      return callChat(url, apiKey, model, prompt, { temperature, maxTokens, timeoutMs, extra, feature, retried: true })
+    }
     const err = new Error(`${label} ${model}: HTTP ${res.status}`)
     err.status = res.status
     err.provider = provider
+    err.model = model
     err.step = nextStep(provider, res.status, res.data)
     throw err
   }
@@ -219,43 +279,52 @@ async function callChat(url, apiKey, model, prompt, { temperature = 0.2, maxToke
 }
 
 // The reason a provider gave up, in words, from its last failed attempt
-const FAILURE_WORDS = { 0: 'no connection, or it took too long', 401: 'the key was not accepted', 402: 'no credit left', 403: 'blocked by the key\'s limits', 429: 'limit reached' }
+const FAILURE_WORDS = { 0: 'no connection', 401: 'the key was not accepted', 402: 'no credit left', 403: 'blocked by the key\'s limits', 404: 'the models are not available', 429: 'limit reached' }
 export function describeFailure(errors) {
   const last = {}
   for (const e of errors) if (e?.provider) last[e.provider] = e
   const parts = Object.entries(last).map(([p, e]) =>
-    `${p === 'groq' ? 'Groq' : 'OpenRouter'}: ${FAILURE_WORDS[e.status] || (e.status ? `error ${e.status}` : 'no answer')}`)
+    `${p === 'groq' ? 'Groq' : 'OpenRouter'}: ${e.timedOut ? 'took too long' : FAILURE_WORDS[e.status] || (e.status ? `error ${e.status}` : 'no answer')}`)
   return parts.length ? `AI is unavailable right now. ${parts.join('. ')}.` : 'AI is unavailable right now.'
 }
 
 /**
- * OpenRouter is the primary provider — tried first, across its whole model
- * list. Groq only steps in as backup: when no OpenRouter key is configured,
- * or every OpenRouter model call fails (missing/invalid key, rate limit,
- * outage). Groq is never tried while OpenRouter is succeeding.
+ * Tries Groq first, then OpenRouter, a few models each, within one minute in all.
+ * A refused key or OpenRouter's own daily cap skips the rest of that provider; a limit on
+ * one model skips only that model.
  */
 async function chatCompletion(prompt, config, feature = 'other') {
   const errors = []
+  const deadline = Date.now() + CALL_BUDGET_MS
   const tryEach = async (url, key, models) => {
     for (const model of models) {
-      try { return await callChat(url, key, model, prompt, { feature }) }
+      const left = deadline - Date.now()
+      if (left < 3000) break   // out of time: say so rather than keep a person waiting
+      try { return await callChat(url, key, model, prompt, { feature, timeoutMs: Math.min(ATTEMPT_TIMEOUT, left) }) }
       catch (e) {
         errors.push(e)
+        if (e.status === 404 && e.model) unavailable.add(e.model)   // listed, but gone
         // A key that is refused, or OpenRouter's own daily cap, fails every model alike
         if (e.step === 'provider') break
       }
     }
     return null
   }
-  if (config?.openrouter_api_key) {
-    const text = await tryEach(OPENROUTER_URL, config.openrouter_api_key, openRouterModels())
+  // Groq first when both keys are set: in measurements on 2026-12-17 it answered in about
+  // 1 s where free OpenRouter models took 2 to 200 s, and its two models have separate
+  // daily allowances. OpenRouter stays as the fallback.
+  const providers = [
+    config?.groq_api_key && [GROQ_URL, config.groq_api_key, GROQ_MODELS],
+    config?.openrouter_api_key && [OPENROUTER_URL, config.openrouter_api_key, openRouterModels()],
+  ].filter(Boolean)
+  for (const [url, key, models] of providers) {
+    const text = await tryEach(url, key, models)
     if (text) return text
   }
-  if (config?.groq_api_key) {
-    const text = await tryEach(GROQ_URL, config.groq_api_key, GROQ_MODELS)
-    if (text) return text
+  if (!errors.length) {
+    if (providers.length) throw new Error('AI took too long to answer. Try again in a moment.')
+    throw new Error('No AI provider configured — add an API key in Settings')
   }
-  if (!errors.length) throw new Error('No AI provider configured — add an API key in Settings')
   throw new Error(describeFailure(errors))
 }
 
@@ -266,7 +335,9 @@ async function chatCompletion(prompt, config, feature = 'other') {
 // privacy setting is not relaxed: nudges simply stay rule-written.
 const NUDGE_ATTEMPTS   = 2
 const NUDGE_TIMEOUT_MS = 20000
-const NUDGE_MAX_TOKENS = 500
+// 500 was not enough for 8 messages: on 2026-12-17 both Groq models returned a 400 (JSON cut off
+// mid-answer), and with a low reasoning effort gpt-oss-120b still stopped at 7 of 8
+const NUDGE_MAX_TOKENS = 1000
 const MIN_OPENROUTER_REMAINING = 10
 const PRIVATE_ROUTE = { provider: { data_collection: 'deny' } }
 
@@ -275,13 +346,13 @@ export function nudgeRequests(prompt, schema, config) {
   const requests = []
   if (config?.groq_api_key) {
     for (const model of GROQ_MODELS) {
-      requests.push({ url: GROQ_URL, keyName: 'groq', body: { ...shared, model,
+      requests.push({ url: GROQ_URL, keyName: 'groq', body: { ...shared, model, ...reasoningFor('groq', model),
         response_format: { type: 'json_schema', json_schema: { name: 'nudges', strict: true, schema } } } })
     }
   }
   if (config?.openrouter_api_key) {
     for (const model of openRouterModels()) {
-      requests.push({ url: OPENROUTER_URL, keyName: 'openrouter', body: { ...shared, model,
+      requests.push({ url: OPENROUTER_URL, keyName: 'openrouter', body: { ...shared, model, ...LOW_REASONING,
         response_format: { type: 'json_object' }, ...PRIVATE_ROUTE } })
     }
   }
