@@ -82,6 +82,16 @@ final class WidgetState {
         return fresh && data.optBoolean("sick");
     }
 
+    // A planned rest day: set aside like a sick day, but a choice
+    boolean rest() {
+        return fresh && data.optBoolean("rest");
+    }
+
+    // Unwell, not resting: the only day with no drinks goal and no calorie target
+    boolean ill() {
+        return sick() && !rest();
+    }
+
     // ── Next step ────────────────────────────────────────────────────────────
     /** The step for this time of day, from the list the app worked out for the rest of today. */
     JSONObject nextStep() {
@@ -127,9 +137,9 @@ final class WidgetState {
     }
 
     int waterGoalMl() {
-        if (sick()) return 0;
-        // After midnight the last goal is still the best guess, unless that was a sick day
-        if (!fresh && data.optBoolean("sick")) return 0;
+        if (ill()) return 0;
+        // After midnight the last goal is still the best guess, unless that was a sick day (a rest day keeps its goal)
+        if (!fresh && data.optBoolean("sick") && !data.optBoolean("rest")) return 0;
         return section("drinks").optInt("goalMl", 0);
     }
 

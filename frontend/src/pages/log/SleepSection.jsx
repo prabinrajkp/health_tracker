@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { format } from 'date-fns'
 import { Play, Square, ChevronDown, Moon } from 'lucide-react'
-import { getSleep, saveSleep, getConfig } from '../../api/client'
+import { getSleep, saveSleep, getConfig, getPersonal } from '../../api/client'
 import { planNudges } from '../../services/nudgePlanner'
 import { getSleepTimerStart, startSleepTimer, stopSleepTimer, hhmm, formatElapsed } from '../../services/sleepTimer'
-import { calcSleepScore } from '../../services/scoring'
+import { calcSleepScore, sleepPenaltyFor } from '../../services/scoring'
+import { isImplausibleNight } from '../../services/sleepGuard'
+import { bedShare, wakeShare, isLateForPerson } from '../../services/personalTargets'
 import { weightsFromConfig, categoryMaxes, CATEGORY_COLORS } from '../../services/scoreMeta'
 import { fmtHours } from '../../services/fasting'
 import { useAutoSave, SectionScore, NoteField, todayStr, TEXT_SAVE_MS } from './shared'
@@ -25,21 +27,29 @@ function calcHours(st, wt) {
   if (w <= s) w += 24 * 60
   return Math.round(((w - s) / 60) * 10) / 10
 }
-function TimeHint({ time, type }) {
+function TimeHint({ time, type, personal }) {
   if (!time) return null
   const [h, m] = time.split(':').map(Number)
+  // Near the person's own usual time earns the points too, whatever the clock says
+  const window = personal?.window
   if (type === 'sleep') {
-    if (h <= 5)             return <p className="text-sm text-danger mt-1.5">After midnight — penalty applies</p>
+    if (window && bedShare(time, window) === 1) return <p className="text-sm text-success mt-1.5">Your usual time — full points</p>
+    if (h <= 5) return window && !isLateForPerson(time, window)
+      ? <p className="text-sm text-text-secondary mt-1.5">Close to your usual time — no late-night penalty</p>
+      : <p className="text-sm text-danger mt-1.5">After midnight — penalty applies</p>
     if (h === 23 && m > 30) return <p className="text-sm text-warning mt-1.5">Just past 11:30 — partial points</p>
     if (h >= 22)            return <p className="text-sm text-success mt-1.5">On time — full points</p>
     return null
   }
+  if (window && wakeShare(time, window) === 1 && h >= 8 && !(h === 8 && m === 0)) return <p className="text-sm text-success mt-1.5">Your usual time — full points</p>
   if (h < 8 || (h === 8 && m === 0)) return <p className="text-sm text-success mt-1.5">Wake time on target</p>
   if (h === 8 || (h === 9 && m === 0)) return <p className="text-sm text-warning mt-1.5">A little late — partial points</p>
   return <p className="text-sm text-danger mt-1.5">Late wake-up — no points</p>
 }
 
 export default function SleepSection({ afterSave }) {
+  const [personal, setPersonal] = useState(null)
+  useEffect(() => { getPersonal().then(setPersonal).catch(() => {}) }, [])
   const today = todayStr()
 
   const [form, setForm]       = useState({ ...EMPTY_SLEEP, date: today })
@@ -99,8 +109,8 @@ export default function SleepSection({ afterSave }) {
   const screenH  = form.screen_time_hours || 0
   const effHours = Math.max(0, (form.sleep_hours || 0) - screenH)
   const dispH    = effHours > 0 ? effHours : (form.sleep_hours || 0)
-  const lateSleep  = form.sleep_time && Number(form.sleep_time.split(':')[0]) <= 5
-  const pts = Math.max(0, calcSleepScore(form, weights) + (lateSleep ? (weights.penalties?.sleep_after_midnight || 0) : 0))
+  const pts = Math.max(0, calcSleepScore(form, weights, personal) + sleepPenaltyFor(form, weights, personal))
+  const implausible = isImplausibleNight(form)
 
   return (
     <div className="space-y-6">
@@ -124,6 +134,11 @@ export default function SleepSection({ afterSave }) {
               </span>
             </p>
           </div>
+          {implausible && (
+            <p className="text-sm text-warning">
+              That is longer than a night, so it earns no sleep points and is left out of your averages. Check the times below.
+            </p>
+          )}
           <div className="grid grid-cols-2 gap-2">
             {[
               ['Fell asleep', form.sleep_time],
@@ -174,12 +189,12 @@ export default function SleepSection({ afterSave }) {
                 <div>
                   <label className="section-label block mb-2">Fell asleep</label>
                   <input type="time" className="input" value={form.sleep_time || ''} onChange={e => update({ sleep_time: e.target.value })} />
-                  <TimeHint time={form.sleep_time} type="sleep" />
+                  <TimeHint time={form.sleep_time} type="sleep" personal={personal} />
                 </div>
                 <div>
                   <label className="section-label block mb-2">Woke up</label>
                   <input type="time" className="input" value={form.wake_time || ''} onChange={e => update({ wake_time: e.target.value })} />
-                  <TimeHint time={form.wake_time} type="wake" />
+                  <TimeHint time={form.wake_time} type="wake" personal={personal} />
                 </div>
               </div>
 

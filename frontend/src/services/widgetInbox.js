@@ -49,7 +49,7 @@ export async function applyItem(item, store = STORE) {
     case 'sleep_stop': {
       // The app's own start wins; the widget's copy covers a timer the app never heard of
       const startedAt = store.getSleepTimerStart() || Number(item.startedAt) || null
-      await store.stopSleepTimer({ endAt: at, startedAt })
+      await store.stopSleepTimer({ endAt: at, startedAt, fromWidget: true })
       return !!startedAt
     }
     case 'weight': {

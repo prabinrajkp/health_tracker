@@ -2,7 +2,7 @@
 
 Can the app learn each person's real maintenance from their own food, workout and weight logs, and correct the calorie target every week or month?
 
-**Status:** feasibility review and plan only. Nothing here is implemented.
+**Status:** feasibility review and plan. The weekly-learning part is not implemented. The formula, activity level and larger-correction steps from §4.1's amendment shipped in v4.43.
 
 ---
 
@@ -118,6 +118,8 @@ Each week, Monday morning, using the last 6 weeks (minimum 4):
 
    The formula's maintenance is the starting point, with an uncertainty of about 12%. A noisy month moves the estimate a little; a clean six weeks moves it a lot.
 5. **Limits.** At most ±100 kcal per weekly step, ±20% overall (as today), and never a target under the existing 1,500 / 1,200 floor or under BMR.
+
+   > **Amended in v4.43** (see `real_data_insights_plan.md`, Phase 1). Real data showed a gap of more than 50% between the formula and what the scale implies, which these limits can never close. So: (a) the calorie **formula** and **activity level** are corrected first, in one dated, undoable step (Mifflin–St Jeor, and an activity level suggested from steps and training), which resets any correction measured against the old basis; (b) after six steady weeks (at least 16 weigh-ins and 28 complete days, and a gap larger than twice its own uncertainty), the **burn estimate** may move beyond 20% with a plain explanation and a second tap, but never below the person's resting rate; (c) the **target** (maintenance offset) stays inside ±20% of the formula and above the 1,500 / 1,200 floor, because a target built from logs that may be incomplete should not run away from the body. **Exception to "never under BMR" above:** a corrected target can fall below the person's resting rate (for a heavy person, with a 20% cut and a deficit on top, it can be several hundred kcal under), and the app allows it, since the floor is the safety line and the formula's BMR is itself an estimate. The card says in plain words that the figure is "in what you log" and that missing food would make it too low, and a second tap shows the resulting target first. The weekly ±100 step is unchanged.
 6. **Only real changes.** No change unless the gap is both over 100 kcal and over twice its own uncertainty.
 
 Over a few weeks the estimate settles on the person's real working maintenance. It keeps following them as they lose weight and burn less, which a one-off correction cannot do.

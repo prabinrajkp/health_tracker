@@ -44,7 +44,7 @@ public class CaloriesWidget extends BaseWidget {
 
         WidgetKit.show(v, R.id.c_msg_box, false);
         WidgetKit.show(v, R.id.c_numbers, true);
-        if (state.sick() || ("sick".equals(kind) && state.fresh)) {
+        if (state.ill() || ("sick".equals(kind) && state.fresh)) {
             v.setTextViewText(R.id.c_eaten, String.valueOf(cal.optInt("eaten")));
             v.setTextViewText(R.id.c_of, width >= 200 ? "kcal eaten" : "kcal");
             v.setTextViewText(R.id.c_status, "No target today");

@@ -2,11 +2,12 @@ import { useEffect, useState } from 'react'
 import { format, subDays } from 'date-fns'
 import { useNavigate } from 'react-router-dom'
 import { Plus, Minus, Trash2, Timer, Flame, ChevronRight, GlassWater } from 'lucide-react'
-import { getDiet, saveDiet, getConfig, getLatestWeight, getWorkout, isSickDay, getRecentDietLogs } from '../../api/client'
+import { getDiet, saveDiet, getConfig, getLatestWeight, getWorkout, getDayKind, getRecentDietLogs, getPersonal } from '../../api/client'
+import { isLateForDinner } from '../../services/personalTargets'
 import { calcDietScore, calcNutritionTotals, calcCalorieScore } from '../../services/scoring'
 import { dieteticsFromConfig, isMinor, targetText } from '../../services/dietetics'
 import { planOn, fastingCounts } from '../../services/bodyGoal'
-import { computeNet, suggestAddOns } from '../../services/energy'
+import { computeNet, suggestAddOns, suggestProteinFoods } from '../../services/energy'
 import NetBreakdown from '../../components/NetBreakdown'
 import { weightsFromConfig, categoryMaxes, CATEGORY_COLORS } from '../../services/scoreMeta'
 import { fastingWindow, fastingPoints, fmtHours } from '../../services/fasting'
@@ -25,11 +26,11 @@ const EMPTY_DIET  = { meal_items: [], meal_times: { breakfast: '', lunch: '', di
 
 // One meal as a plain group: a heading row, then its foods divided by hairlines.
 // An empty meal is a single row, so four empty meals do not fill the screen.
-function MealGroup({ mealType, diet, onItems, onTime, onAdd, latePenalty, plan }) {
+function MealGroup({ mealType, diet, onItems, onTime, onAdd, latePenalty, plan, personal }) {
   const { Icon, label } = MEAL_META[mealType]
   const items = diet.meal_items.map((item, idx) => ({ item, idx })).filter(({ item }) => item.mealType === mealType)
   const time  = diet.meal_times?.[mealType] || ''
-  const late  = mealType === 'dinner' && time && Number(time.split(':')[0]) >= 21 && latePenalty > 0
+  const late  = mealType === 'dinner' && time && Number(time.split(':')[0]) >= 21 && latePenalty > 0 && isLateForDinner(time, personal)
 
   const remove = (idx) => onItems(diet.meal_items.filter((_, i) => i !== idx))
   const changePortion = (idx, delta) => onItems(diet.meal_items.map((item, i) =>
@@ -55,7 +56,7 @@ function MealGroup({ mealType, diet, onItems, onTime, onAdd, latePenalty, plan }
       </div>
 
       {late && (
-        <p className="text-sm text-danger px-3 pt-2">Dinner after 9 PM costs {latePenalty} pts. Correct the time if you ate earlier.</p>
+        <p className="text-sm text-danger px-3 pt-2">Dinner this late costs {latePenalty} pts. Correct the time if you ate earlier.</p>
       )}
 
       {items.length > 0 && (
@@ -174,7 +175,7 @@ function DrinksRow({ water, onOpen }) {
 // maintenance, macro ranges) used to live on the Weight page.
 const GOAL_LINE = { lose: 'Goal: lose weight', keep: 'Goal: keep your weight', gain: 'Goal: gain weight' }
 
-function CaloriesCard({ diet, dietetics, weights, onSetup, minor, plan, net, addOns }) {
+function CaloriesCard({ diet, dietetics, weights, onSetup, minor, plan, net, addOns, proteinFoods }) {
   if (minor) return (
     <section className="card flex items-start gap-3">
       <Flame size={18} className="text-text-secondary shrink-0 mt-0.5" />
@@ -232,6 +233,12 @@ function CaloriesCard({ diet, dietetics, weights, onSetup, minor, plan, net, add
 
       <div className="space-y-2.5">
         <MacroRow label="Protein" value={totals.protein} range={dietetics.proteins} />
+        {proteinFoods?.length > 0 && totals.protein < dietetics.proteins.min && (
+          <p className="text-sm text-text-secondary">
+            Your own foods with protein: {proteinFoods.map(f => `${f.label} (${f.protein} g)`).join(', ')}
+            {dietetics.proteinBasisKg && dietetics.proteinBasisKg !== dietetics.weightKg ? '. The target uses an adjusted weight, as is usual at higher body weights' : ''}
+          </p>
+        )}
         <MacroRow label="Carbs"   value={totals.carbs}   range={dietetics.carbs} />
         <MacroRow label="Fat"     value={totals.fat}     range={dietetics.fat} />
       </div>
@@ -264,9 +271,11 @@ export default function FoodSection({ afterSave }) {
   const [minor, setMinor]                 = useState(false)
   const [workout, setWorkout]             = useState(null)
   const [sick, setSick]                   = useState(false)
+  const [personal, setPersonal]           = useState(null)
   const [useDevice, setUseDevice]         = useState(false)
   const [hideCalories, setHideCalories]   = useState(false)
   const [addOns, setAddOns]               = useState([])
+  const [proteinFoods, setProteinFoods]   = useState([])
   const [addOpen, setAddOpen]             = useState(false)
   const [addCategory, setAddCategory]     = useState(null)
   // Drinks logged in today's meals count toward the total, live as portions change
@@ -298,9 +307,11 @@ export default function FoodSection({ afterSave }) {
       setUseDevice(map.use_device_calories === 'true')
       setHideCalories(map.hide_calories === 'true')
       if (p?.goal === 'gain') getRecentDietLogs().then(logs => setAddOns(suggestAddOns(logs))).catch(() => {})
+      if (p) getRecentDietLogs().then(logs => setProteinFoods(suggestProteinFoods(logs))).catch(() => {})
     }).catch(console.error)
     getWorkout(today).then(setWorkout).catch(() => {})
-    isSickDay(today).then(setSick).catch(() => {})
+    getDayKind(today).then(kind => setSick(kind === 'sick')).catch(() => {})   // a rest day still counts its food
+    getPersonal(today).then(setPersonal).catch(() => {})
   }, [])
 
   const { save, flush } = useAutoSave(async (next) => {
@@ -329,7 +340,7 @@ export default function FoodSection({ afterSave }) {
   const max         = categoryMaxes(weights)
   const latePenalty = Math.abs(weights.penalties?.dinner_after_9pm || 0)
   const dinnerTime  = diet.meal_times?.dinner
-  const penalty     = dinnerTime && Number(dinnerTime.split(':')[0]) >= 21 ? latePenalty : 0
+  const penalty     = dinnerTime && Number(dinnerTime.split(':')[0]) >= 21 && isLateForDinner(dinnerTime, personal) ? latePenalty : 0
   const dietPts     = Math.max(0, calcDietScore(diet, weights, customOptions, plan) - penalty)
   const net         = computeNet({ diet, workout, dietetics, date: today, today, sick, useDevice })
   const extras      = EXTRA_MEALS.filter(mt => diet.meal_items.some(i => i.mealType === mt))
@@ -340,13 +351,13 @@ export default function FoodSection({ afterSave }) {
 
       <div className="space-y-4">
         {[...MAIN_MEALS, ...extras].map(mt => (
-          <MealGroup key={mt} mealType={mt} diet={diet} onItems={setItems} onTime={setTime} onAdd={openAdd} latePenalty={latePenalty} plan={plan} />
+          <MealGroup key={mt} mealType={mt} diet={diet} onItems={setItems} onTime={setTime} onAdd={openAdd} latePenalty={latePenalty} plan={plan} personal={personal} />
         ))}
         {fastingCounts(plan) && <FastingLine diet={diet} yesterdayDiet={yesterdayDiet} weights={weights} />}
       </div>
 
       {!hideCalories && (
-        <CaloriesCard diet={diet} dietetics={dietetics} weights={weights} minor={minor} plan={plan} net={net} addOns={addOns}
+        <CaloriesCard diet={diet} dietetics={dietetics} weights={weights} minor={minor} plan={plan} net={net} addOns={addOns} proteinFoods={proteinFoods}
           onSetup={() => navigate('/settings?section=body')} />
       )}
 

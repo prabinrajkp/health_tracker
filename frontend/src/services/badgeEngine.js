@@ -1,4 +1,5 @@
 import { goalHistory, planOn, kgGainedOnGoal, steadySpanDays, STEADY_DAYS } from './bodyGoal'
+import { believableHours } from './sleepGuard'
 import { format, startOfWeek, endOfWeek, parseISO } from 'date-fns'
 import db from './db'
 import { col } from './theme'
@@ -835,11 +836,11 @@ async function buildAggregateData() {
 
   const bestStepDay         = Math.max(0, ...allWorkout.map(w => w.steps || 0))
   const totalWalks          = allWorkout.filter(w => w.post_dinner_walk).length
-  const bestSleepHours      = Math.max(0, ...allSleep.map(s => s.sleep_hours || 0))
+  const bestSleepHours      = Math.max(0, ...allSleep.map(s => believableHours(s.sleep_hours)))
   const bestDayScore        = Math.max(0, ...allScores.map(s => s.total_score || 0))
   const totalWorkoutSessions= allWorkout.filter(w => w.exercise_done).length
   const totalStepsAllTime   = allWorkout.reduce((sum, w) => sum + (w.steps || 0), 0)
-  const deepSleepCount      = allSleep.filter(s => (s.sleep_hours || 0) >= 8).length
+  const deepSleepCount      = allSleep.filter(s => believableHours(s.sleep_hours) >= 8).length
   const scores70Plus        = allScores.filter(s => s.total_score >= 70).length
   const scores80Plus        = allScores.filter(s => s.total_score >= 80).length
   const scores90Plus        = allScores.filter(s => s.total_score >= 90).length
@@ -892,7 +893,7 @@ async function buildAggregateData() {
 
     const weekAvg         = Math.round(weekScores.reduce((a, s) => a + s.total_score, 0) / weekScores.length)
     const weekWorkoutDays = weekDates.filter(d => workoutMap[d]?.exercise_done).length
-    const weekSleepDays   = weekDates.filter(d => (sleepMap[d]?.sleep_hours || 0) >= 7).length
+    const weekSleepDays   = weekDates.filter(d => believableHours(sleepMap[d]?.sleep_hours) >= 7).length
     const weekIdealDays   = weekScores.filter(s => s.total_score >= 70).length
     const cleanDays       = weekDates.filter(d => !(dietMap[d]?.meal_items || []).some(i => i.category === 'bad')).length
     const breakfastDays   = weekDates.filter(d => (dietMap[d]?.meal_items || []).some(i => i.mealType === 'breakfast')).length
@@ -989,7 +990,7 @@ async function buildAggregateData() {
     first_sleep:          Math.min(1, bestSleepHours >= 1 ? 1 : 0),
     good_night:           Math.min(1, bestSleepHours >= 7 ? 1 : 0),
     deep_recovery:        deepSleepCount,
-    ultra_rest:           allSleep.filter(s => (s.sleep_hours || 0) >= 9).length,
+    ultra_rest:           allSleep.filter(s => believableHours(s.sleep_hours) >= 9).length,
     sleep_guardian:       weekSleepGuardianCount,
     sleep_legend:         Math.min(1, bestSleepWeek >= 7 ? 1 : 0),
     night_discipline:     weekNightDisciplineCount,

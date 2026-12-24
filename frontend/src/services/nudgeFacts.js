@@ -1,9 +1,12 @@
 // The facts the notification rules work from. deriveFacts is pure so it can be tested
 // at any hour; buildFacts does the reading. Nothing here touches the network.
+import { believableHours } from './sleepGuard'
 import { format, subDays, parseISO, startOfMonth, endOfMonth, isLastDayOfMonth, subMonths, getDay } from 'date-fns'
 import db from './db'
 import { weightsFromConfig, stepTargets } from './scoreMeta'
 import { planOn } from './bodyGoal'
+import { personalOn } from './personalTargets'
+import { toSickOnlySet, toRestSet } from './sickDays'
 import { mealTimeOf } from './fasting'
 import { toMinutes } from './nudgeTime'
 import { computeWeeklySummary, getWeekBounds } from './weeklyInsights'
@@ -62,6 +65,8 @@ export function deriveFacts(raw, now = new Date()) {
   const steps   = stepTargets(weights)
   const plan    = planOn(config, today)
   const sick    = new Set((raw.sick || []).map(s => s.date))
+  const sickOnly = toSickOnlySet(raw.sick || [])
+  const rest = toRestSet(raw.sick || [])
 
   const by = (rows) => Object.fromEntries((rows || []).map(r => [r.date, r]))
   const dietBy = by(raw.diets), workoutBy = by(raw.workouts), sleepBy = by(raw.sleeps), scoreBy = by(raw.scores)
@@ -83,7 +88,8 @@ export function deriveFacts(raw, now = new Date()) {
   const times = {
     wake,
     bed:        asNight(pick('bed_time', DEFAULT_TIMES.bed, usual.bed)),
-    dinner:     toMinutes(config.dinner_reminder_time) ?? toMinutes(DEFAULT_TIMES.dinner),
+    // Left on its default, the dinner reminder comes half an hour before the person's own usual dinner
+    dinner:     toMinutes(config.dinner_reminder_time) ?? (usual.dinner != null ? Math.max(usual.dinner - 30, 17 * 60) : toMinutes(DEFAULT_TIMES.dinner)),
     lunch:      toMinutes(config.lunch_reminder_time)  ?? toMinutes(DEFAULT_TIMES.lunch),
     eveningLog: toMinutes(config.evening_log_time)     ?? toMinutes(DEFAULT_TIMES.eveningLog),
   }
@@ -130,7 +136,7 @@ export function deriveFacts(raw, now = new Date()) {
       dietScore: score ? score.diet_score : null,
       sleepScore: score && sl?.sleep_time ? score.sleep_score : null,
       screenHours: sl?.screen_time_hours || 0,
-      sleepHours: sl?.sleep_hours || 0,
+      sleepHours: believableHours(sl?.sleep_hours),
     }
   })
 
@@ -146,6 +152,7 @@ export function deriveFacts(raw, now = new Date()) {
     anchorsOn: config.reminders_on === 'true',
     plan, times, usual,
     penaltyDinner: Math.abs(weights.penalties?.dinner_after_9pm ?? 0),
+    dinnerLimit: personalOn(config, today, raw.sleeps || [])?.dinnerLimitMin ?? 21 * 60,
     stepTarget: steps.full,
     points: { steps: weights.workout?.steps_8000 ?? 0, walk: weights.workout?.post_dinner_walk ?? 0, exercise: weights.workout?.exercise_session ?? 0 },
     logged: {
@@ -159,8 +166,10 @@ export function deriveFacts(raw, now = new Date()) {
       steps: workoutToday?.steps || 0,
     },
     timerRunning: !!raw.timerStart,
-    sickToday: sick.has(today),
-    sickYesterday: sick.has(yesterday),
+    // A rest day is a choice: no get-well note, and nothing nudges about the day
+    sickToday: sickOnly.has(today),
+    sickYesterday: sickOnly.has(yesterday),
+    restToday: rest.has(today),
     streak: raw.streak || 0,
     breakfastMissed, breakfastDays: recent5.length,
     lateDinners,

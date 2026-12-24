@@ -5,6 +5,7 @@ import { toPng } from 'html-to-image'
 import { Filesystem, Directory } from '@capacitor/filesystem'
 import toast from 'react-hot-toast'
 import { getMonthlyScores, getDiet, getWorkout, getSleep, getConfig, getEnergyDays, getMaintenanceCheck, saveGoalEntry } from '../api/client'
+import { applyRecalculation, undoRecalculation } from '../services/localStore'
 import {
   BarChart, Bar, Cell, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid,
   LineChart, Line, ReferenceLine,
@@ -17,8 +18,10 @@ import { getMealAnalytics } from '../services/localStore'
 import { weightsFromConfig, categoryMaxes, CATEGORY_COLORS } from '../services/scoreMeta'
 import { col, scoreColor } from '../services/theme'
 import { longestRun, toSickSet } from '../services/sickDays'
+import { believableHours } from '../services/sleepGuard'
 import { planOn, fastingCounts } from '../services/bodyGoal'
 import { NetWeek, NetMonth } from '../components/NetSummary'
+import PatternsView from '../components/PatternsView'
 import IfThenCard from '../components/IfThenCard'
 import { useSubTab, useBackClose } from '../hooks/useNavigation'
 
@@ -98,7 +101,7 @@ const CustomTooltip = ({ active, payload, label }) => {
   )
 }
 
-const TABS = [['week', 'Week'], ['month', 'Month'], ['trends', 'Trends']]
+const TABS = [['week', 'Week'], ['month', 'Month'], ['trends', 'Trends'], ['patterns', 'Patterns']]
 
 export default function Progress() {
   // ── Tab state ────────────────────────────────────────────────────────────
@@ -147,6 +150,26 @@ export default function Progress() {
     ), { duration: 6000 })
   }
 
+  // Switches the formula (and the activity level, if one is suggested) from today
+  const recalculate = async () => {
+    try {
+      const wanted = scaleCheck?.activity?.changes ? scaleCheck.activity.level : null
+      await applyRecalculation({ activity: wanted })
+      await loadScaleCheck()
+      toast((t) => (
+        <span className="flex items-center gap-3">
+          <span>Targets recalculated from today</span>
+          <button className="font-semibold text-brand-light shrink-0" onClick={async () => {
+            toast.dismiss(t.id)
+            await undoRecalculation()
+            await loadScaleCheck()
+          }}>Undo</button>
+        </span>
+      ), { duration: 8000 })
+    } catch { toast.error('Could not recalculate') }
+  }
+  const undoRecalc = async () => { await undoRecalculation(); await loadScaleCheck() }
+
   // ── Lifetime stats (Trends) ──────────────────────────────────────────────
   useEffect(() => {
     if (historyTab !== 'trends' || lifetime) return
@@ -163,7 +186,7 @@ export default function Progress() {
         avg:       allScores.length ? Math.round(allScores.reduce((a, r) => a + r.total_score, 0) / allScores.length) : 0,
         steps:     allWorkout.reduce((a, w) => a + (w.steps || 0), 0),
         workouts:  allWorkout.filter(w => w.exercise_done).length,
-        sleepH:    Math.round(allSleep.reduce((a, sl) => a + (sl.sleep_hours || 0), 0)),
+        sleepH:    Math.round(allSleep.reduce((a, sl) => a + believableHours(sl.sleep_hours), 0)),
         topDays:   allScores.filter(r => r.total_score >= 90).length,
         goodPct:   allScores.length >= 7 ? Math.round((goodDays / allScores.length) * 100) : null,
         bestStreak: best,
@@ -713,7 +736,7 @@ export default function Progress() {
           )}
 
           {!hideCalories && (
-            <NetMonth days={monthNet} check={isCurrentMonth ? scaleCheck : null} onApply={applyCorrection} />
+            <NetMonth days={monthNet} check={isCurrentMonth && scaleCheck ? { ...scaleCheck, onUndoRecalc: undoRecalc } : null} onApply={applyCorrection} onRecalculate={recalculate} />
           )}
 
           {/* ── Month insights (collapsed) ── */}
@@ -810,6 +833,12 @@ export default function Progress() {
       )}
 
       {/* ── TRENDS ── */}
+      {historyTab === 'patterns' && (
+        <div className="max-w-lg mx-auto px-4 pt-4 pb-6">
+          <PatternsView />
+        </div>
+      )}
+
       {historyTab === 'trends' && (
         <div className="max-w-lg mx-auto px-4 pt-4 pb-6 space-y-6">
           {monthNav}

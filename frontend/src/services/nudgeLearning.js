@@ -24,6 +24,16 @@ const inWindow = (minutes, row) => {
   return minutes >= start && minutes <= start + ACTED_WINDOW_MS / 60000
 }
 
+// Triggers whose outcome cannot be read from the logs. Counting them as "acted" made the
+// figure meaningless (the drinks check was always acted), so they are "seen" instead.
+export const UNVERIFIABLE = new Set(['drinks_check'])
+// Rows classified under the old rules are reclassified once. See docs/real_data_insights_plan.md, Phase 0.
+export const RULE_VERSION = 2
+
+// A meal whose time falls in the two hours after the notification
+const loggedInWindow = (diet, row) =>
+  (diet?.meal_items || []).some(i => inWindow(toMinutes(i.time), row))
+
 /**
  * tapped, acted, ignored, or seen (informational and not tapped). null until the
  * two-hour window has passed. Acted is inferred, so it can be a coincidence.
@@ -31,7 +41,7 @@ const inWindow = (minutes, row) => {
 export function responseOf(row, logs, now = new Date()) {
   if (row.tapped_at) return 'tapped'
   if (now.getTime() - row.at < ACTED_WINDOW_MS) return null
-  if (INFORMATIONAL.has(row.trigger)) return 'seen'
+  if (INFORMATIONAL.has(row.trigger) || UNVERIFIABLE.has(row.trigger)) return 'seen'
 
   const diet = logs.diets?.[row.date], workout = logs.workouts?.[row.date]
   const meal = (type) => (diet?.meal_items || []).some(i => i.mealType === type)
@@ -44,16 +54,46 @@ export function responseOf(row, logs, now = new Date()) {
     case 'steps':
     case 'walk':          acted = !!(workout?.post_dinner_walk || workout?.exercise_done); break
     case 'bedtime': {
-      // Sleep rows are dated by wake-up day
-      const night = logs.sleeps?.[format(addDays(parseISO(row.date), 1), 'yyyy-MM-dd')]
+      // Sleep rows are dated by wake-up day. A reminder after midnight belongs to a night that
+      // ends the same calendar day it fires, and an evening one to the night that ends the next.
+      const at = new Date(row.at)
+      const afterMidnight = at.getHours() < 12
+      const night = logs.sleeps?.[afterMidnight ? row.date : format(addDays(parseISO(row.date), 1), 'yyyy-MM-dd')]
       acted = inWindow(toMinutes(night?.sleep_time), row)
         || inWindow((toMinutes(night?.sleep_time) ?? -1441) + 1440, row)
       break
     }
-    case 'drinks_check':  acted = true; break    // nothing reliable to check, so never counted against it
-    default:              acted = (diet?.meal_items || []).length > 0
+    case 'wake_timer': {
+      // The timer was still running; acted means it was stopped and the night saved soon after
+      const night = logs.sleeps?.[row.date]
+      acted = (night?.sleep_hours || 0) > 0 && inWindow(toMinutes(night?.wake_time), row)
+      break
+    }
+    case 'log_day':
+    case 'comeback':
+    case 'streak_guard':  acted = loggedInWindow(diet, row); break   // a meal written down after it, not any meal that day
+    default:              return 'seen'                              // nothing reliable to check
   }
   return acted ? 'acted' : 'ignored'
+}
+
+// Rows classified before the rules were fixed: put them right once. A row too old for the
+// logs we hold cannot be checked, so it becomes "seen" rather than guessed.
+export const TO_RECLASSIFY = new Set(['drinks_check', 'log_day', 'comeback', 'streak_guard', 'wake_timer'])
+export const needsReclassify = (row) => row.status === 'sent' && row.rule_v !== RULE_VERSION && TO_RECLASSIFY.has(row.trigger)
+
+// Ignored share of the reminders a person was sent over the last `days` days
+// `changedAt` ({ trigger: ms }) holds when a reminder was last moved or answered: only what was sent after
+// that counts, so a question is not asked again on the strength of the time it just replaced.
+export function ignoreRates(rows, now = new Date(), days = 14, triggers = ['bedtime', 'dinner'], changedAt = {}) {
+  const out = {}
+  for (const t of triggers) {
+    const since = Math.max(now.getTime() - days * DAY_MS, changedAt[t] || 0)
+    const answered = rows.filter(r => r.trigger === t && r.status === 'sent' && r.at >= since && ['tapped', 'acted', 'ignored'].includes(r.response))
+    const ignored = answered.filter(r => r.response === 'ignored').length
+    out[t] = { sent: answered.length, ignored, share: answered.length ? ignored / answered.length : 0 }
+  }
+  return out
 }
 
 const sent = (rows) => rows.filter(r => r.status === 'sent').sort((a, b) => a.at - b.at)
@@ -76,7 +116,9 @@ export function computeRest(rows, now = new Date(), off = []) {
     .filter(r => r.trigger === 'evidence' && r.detail && nowMs - r.at < EVIDENCE_REST_DAYS * DAY_MS)
     .map(r => r.detail))
 
-  const recent = list.filter(r => nowMs - r.at < THROTTLE_WINDOW_DAYS * DAY_MS && ['tapped', 'acted', 'ignored'].includes(r.response))
+  // The throttle slows the nudges, so it is judged on nudges: bedtime and dinner are promises the mode makes
+  // and are not slowed, so an ignored reminder says nothing about whether the nudges are wanted
+  const recent = list.filter(r => !['bedtime', 'dinner'].includes(r.trigger) && nowMs - r.at < THROTTLE_WINDOW_DAYS * DAY_MS && ['tapped', 'acted', 'ignored'].includes(r.response))
   const ignored = recent.filter(r => r.response === 'ignored').length
   const throttled = recent.length >= THROTTLE_MIN_ROWS && ignored / recent.length > THROTTLE_SHARE
 
@@ -87,11 +129,12 @@ export function shouldTurnOff(rows, trigger) {
   return rows.filter(r => r.trigger === trigger && r.rating === 'not_helpful').length >= RATING_OFF_COUNT
 }
 
-// About one day in five keeps the rule-written text, so the two can be compared
+// About one day in four keeps the rule-written text, so the two can be compared. One in
+// five left too few comparison days to say anything.
 export function isHoldoutDay(date) {
   let h = 0
   for (const ch of date) h = (h * 31 + ch.charCodeAt(0)) % 9973
-  return h % 5 === 0
+  return h % 4 === 0
 }
 
 // Rule-written here means the comparison days only: slots the AI could have written

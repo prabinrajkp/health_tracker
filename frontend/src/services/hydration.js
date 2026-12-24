@@ -1,4 +1,5 @@
 import { longestRun } from './sickDays'
+import { adjustedWeight, ADJUSTED_WEIGHT_BMI } from './dietetics'
 
 // Daily fluid goal and totals. Logic follows docs/water_intake_logic.md.
 //
@@ -32,12 +33,18 @@ const round50 = (ml) => Math.round(ml / 50) * 50
 const validWeight = (kg) => typeof kg === 'number' && Number.isFinite(kg) && kg > 0
 
 // Weight-based estimate, or null when there is no usable weight.
-export function estimateWaterGoal(weightKg) {
+// At a high body weight (BMI 30 or more, when the height is known) the estimate uses the
+// adjusted weight, as protein does: 30 mL for every kilo of actual weight would ask a
+// very heavy person for far more than they need. See docs/real_data_insights_plan.md, Phase 2.
+export function estimateWaterGoal(weightKg, heightCm = null) {
   if (!validWeight(weightKg)) return null
+  let kg = weightKg
+  const h = Number(heightCm)
+  if (h > 100 && weightKg / ((h / 100) ** 2) >= ADJUSTED_WEIGHT_BMI) kg = adjustedWeight(h, weightKg)
   return {
-    targetMl: round50(weightKg * ML_PER_KG_TARGET),
-    lowMl:    round50(weightKg * ML_PER_KG_LOW),
-    highMl:   round50(weightKg * ML_PER_KG_HIGH),
+    targetMl: round50(kg * ML_PER_KG_TARGET),
+    lowMl:    round50(kg * ML_PER_KG_LOW),
+    highMl:   round50(kg * ML_PER_KG_HIGH),
   }
 }
 
@@ -56,7 +63,7 @@ export function resolveWaterGoal(config = {}, weightKg = null) {
     }
   }
 
-  const est = estimateWaterGoal(weightKg)
+  const est = estimateWaterGoal(weightKg, config.height_cm)
   if (est) return { mode: 'auto', basis: 'weight', ...est }
   return { mode: 'auto', basis: 'default', targetMl: DEFAULT_GOAL_ML }
 }

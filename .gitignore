@@ -21,7 +21,7 @@ image.png
 # APKs: only the latest release is tracked (the .gitignore file
 # android/.gitignore also ignores *.apk, hence the explicit override)
 health-quest-v*.apk
-!health-quest-v4.42-debug.apk
+!health-quest-v4.43-debug.apk
 
 # python
 *.pyc
@@ -49,3 +49,7 @@ frontend/android/capacitor-cordova-android-plugins/
 npm-debug.log*
 .vite/
 coverage/
+
+# Personal health backups (JSON exports hold real data and API keys)
+health-backup-*.json
+health-analysis-*.md

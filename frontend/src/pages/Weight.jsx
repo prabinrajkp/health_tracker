@@ -10,6 +10,8 @@ import { planOn, weightDirection, targetProgress, weightTone, weightPaceNote } f
 import useStore from '../store/useStore'
 import { col } from '../services/theme'
 import { useGoBack } from '../hooks/useNavigation'
+import WeightForecast from '../components/WeightForecast'
+import { isMinor } from '../services/dietetics'
 
 const RANGES = [
   { id: 30,  label: '30d' },
@@ -260,6 +262,9 @@ export default function Weight() {
             )}
           </div>
         )}
+
+        {/* ── Forecast: a level and a range, never a line ───────────────── */}
+        <WeightForecast entries={entries} targetWeight={targetWeight} plan={plan} hideCalories={config.hide_calories === 'true'} minor={isMinor(config)} />
 
         {/* ── Trend ─────────────────────────────────────────────────────── */}
         {chartData.length >= 2 ? (

@@ -106,7 +106,7 @@ public class WeekWidget extends BaseWidget {
     private static String describe(String kind, JSONObject day) {
         switch (kind) {
             case "score": return "success".equals(day.optString("tone")) ? "a good day" : "logged";
-            case "sick": return "sick day";
+            case "sick": return day.optBoolean("rest") ? "rest day" : "sick day";
             case "future": return "still to come";
             default: return "nothing logged";
         }

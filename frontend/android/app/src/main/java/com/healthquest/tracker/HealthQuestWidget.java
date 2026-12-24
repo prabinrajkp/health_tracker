@@ -52,7 +52,8 @@ public class HealthQuestWidget extends BaseWidget {
 
         JSONObject score = state.section("score");
         if (state.sick()) {
-            message(v, R.drawable.w_ic_sick, "Sick day", "Rest up. Nothing to log today.");
+            if (state.rest()) message(v, R.drawable.w_ic_sick, "Rest day", "A planned day off. Nothing to log today.");
+            else message(v, R.drawable.w_ic_sick, "Sick day", "Rest up. Nothing to log today.");
         } else if (!state.fresh) {
             // Yesterday's score is never shown as today's, at any size
             message(v, R.drawable.w_ic_meal, "Nothing logged yet", "Open the app to start today.");

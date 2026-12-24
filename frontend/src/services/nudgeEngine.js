@@ -9,7 +9,9 @@ import { IF_THEN_OPTIONS } from './ifThen'
 
 // Bedtime and dinner are promises the mode makes, so they sit outside the nudge budget
 export const ANCHORS = new Set(['bedtime', 'dinner'])
-export const NUDGE_CAP = { quiet: 0, standard: 1, coach: 4 }
+// About five a day was too many: a third were ignored. Coach is now two nudges beside the
+// two reminders, so at most four a day. See docs/real_data_insights_plan.md, Phase 3.
+export const NUDGE_CAP = { quiet: 0, standard: 1, coach: 2 }
 
 export const MIN_GAP_MS   = 2 * 60 * 60 * 1000
 const ANCHOR_DAYS   = 7    // bedtime and dinner, booked ahead
@@ -30,7 +32,10 @@ const EVENING_FROM = 20 * 60
 const LATE_AFTERNOON = 17 * 60 + 30
 const windowFor = (pref, before, after) => [pref >= EVENING_FROM ? Math.min(pref - before, LATE_AFTERNOON) : pref - before, pref + after]
 
-const LATE_EATER = 20 * 60 + 15
+// Someone whose usual dinner is within 45 minutes of the latest dinner that costs nothing
+const DINNER_LIMIT = 21 * 60
+const limitOf = (f) => f.dinnerLimit ?? DINNER_LIMIT
+const lateEaterFrom = (f) => limitOf(f) - 45
 
 const atMinutes = (now, day, minutes) => {
   const d = addDays(startOfDay(now), day)
@@ -65,9 +70,10 @@ function anchorsFor(f, day) {
       trigger: 'dinner', pref: f.times.dinner, channel: CHANNELS.reminders, route: '/?meal=dinner', fixed: true,
       title: 'Dinner time',
       // Someone who eats late hears their own habit, at the time they chose
-      body: f.penaltyDinner && f.usual.dinner >= LATE_EATER
+      // Points are only promised while they can still be kept: a reminder at or after the cut-off has nothing left to save
+      body: f.penaltyDinner && f.times.dinner < limitOf(f) && f.usual.dinner >= lateEaterFrom(f)
         ? `You usually eat around ${fmtClock(f.usual.dinner)}. Starting soon keeps ${f.penaltyDinner} points.`
-        : f.penaltyDinner ? `Dinner before 9 PM keeps ${f.penaltyDinner} points.` : 'Good time to have dinner and log it.',
+        : f.penaltyDinner && f.times.dinner < limitOf(f) ? `Dinner before ${fmtClock(limitOf(f))} keeps ${f.penaltyDinner} points.` : 'Good time to have dinner and log it.',
       why: 'It is your dinner reminder time, and dinner was not logged',
     })
   }
@@ -86,15 +92,15 @@ function nudgesFor(f, day, ctx) {
   // Decision moment: before their usual late dinner, not at a fixed hour. With a
   // dinner reminder on, that reminder says this instead (see anchorsFor).
   const dinnerAnchor = f.anchorsOn && f.mode !== 'quiet'
-  if (!dinnerAnchor && !(today && logged.dinner) && f.penaltyDinner && usual.dinner >= LATE_EATER) {
-    const pref = Math.min(usual.dinner - 30, LATE_EATER)
+  if (!dinnerAnchor && !(today && logged.dinner) && f.penaltyDinner && usual.dinner >= lateEaterFrom(f)) {
+    const pref = Math.min(usual.dinner - 30, lateEaterFrom(f))
     add({
       trigger: 'dinner_window', pref, window: [pref - 30, pref + 30], stake: f.penaltyDinner + 3, route: '/?meal=dinner',
       title: 'Dinner is coming up',
       body: `You usually eat around ${fmtClock(usual.dinner)}. Starting now keeps ${f.penaltyDinner} points.`,
-      why: `Your dinners have been around ${fmtClock(usual.dinner)}, close to the 9 PM cut-off`,
+      why: `Your dinners have been around ${fmtClock(usual.dinner)}, close to the ${fmtClock(limitOf(f))} cut-off`,
       purpose: 'Encourage starting dinner a little earlier tonight',
-      facts: { penalty_points: f.penaltyDinner, cutoff_label: '9 PM', usual_dinner_label: fmtClock(usual.dinner) },
+      facts: { penalty_points: f.penaltyDinner, cutoff_label: fmtClock(limitOf(f)), usual_dinner_label: fmtClock(usual.dinner) },
     })
   }
 
@@ -383,9 +389,13 @@ export function planSlots(f, ctx = {}) {
     const sentNudges = day === 0 ? context.sentToday.filter(s => !ANCHORS.has(s.trigger)).length : 0
     const daySlots = []
 
+    // A planned rest day: bedtime stays, nothing else asks for anything
+    const resting = day === 0 && !!f.restToday
+
     // Anchors keep their time: the user set it, even when two sit close together
     for (const a of anchorsFor(f, day)) {
       if (rest.off.has(a.trigger)) continue
+      if (resting && a.trigger !== 'bedtime') continue
       const at = atMinutes(f.now, day, a.pref)
       if (at.getTime() <= nowMs) continue
       daySlots.push(slotOf(a, at, day))
@@ -403,7 +413,7 @@ export function planSlots(f, ctx = {}) {
         taken.push(at.getTime())
       }
 
-      if (day < NUDGE_DAYS) {
+      if (day < NUDGE_DAYS && !resting) {
         const throttledToday = rest.throttled && addDays(startOfDay(f.now), day).getDate() % 2 === 1
         let cap = NUDGE_CAP[f.mode] - sentNudges - (f.mode !== 'coach' ? wraps.length : 0)
         if (throttledToday) cap = 0

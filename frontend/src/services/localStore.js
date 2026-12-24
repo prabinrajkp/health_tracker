@@ -6,10 +6,16 @@
 import { format, subDays, addDays, parseISO } from 'date-fns'
 import db, { seedDefaults, DEFAULT_WEIGHTS } from './db'
 import { computeScore } from './scoring'
-import { dieteticsFromConfig } from './dietetics'
+import { dieteticsFromConfig, ACTIVITY_PAC } from './dietetics'
 import { planOn, goalHistory, withGoalEntry } from './bodyGoal'
-import { computeNet } from './energy'
+import { buildEnergyDays } from './energyDays'
 import { checkMaintenance } from './maintenanceCheck'
+import { buildReality, detectPlateau, causesFor, WINDOW_DAYS } from './realityCheck'
+import { suggestActivity } from './activityLevel'
+import { recalcPlan, rebaseConfig } from './recalc'
+import { basisOn, basisHistory, withBasisEntry } from './energyBasis'
+import { personalOn, WINDOW_LOOKBACK, enableTargets, disableTargets, withDinnerStart } from './personalTargets'
+import { forecastWeight } from './weightForecast'
 import { resolveWaterGoal, mealDrinks } from './hydration'
 import { toSickSet, activeDates, findMissedDays } from './sickDays'
 import { tagFoodsByRule, applyDrinkTag, ruleTag, isDrinkFood } from './drinkTagging'
@@ -56,6 +62,18 @@ async function getGoalContext(date) {
   }
 }
 
+// The person's own sleep window and dinner target for a day, or null for the fixed rules.
+// Built only from nights before that day, so scoring a day never depends on itself.
+async function personalFor(date) {
+  const config = await configMap()
+  if (!config.personal_targets) return null
+  const from = format(subDays(parseISO(date), WINDOW_LOOKBACK), 'yyyy-MM-dd')
+  const sleeps = await db.sleep_logs.where('date').between(from, date, true, false).toArray()
+  return personalOn(config, date, sleeps)
+}
+
+export const getPersonal = (date = today()) => personalFor(date)
+
 async function weightOnOrBefore(date) {
   const all = await db.weight_logs.toArray()
   const prior = all
@@ -84,8 +102,9 @@ async function recomputeScore(date) {
   const yesterdayDiet = await db.diet_logs.get({ date: yesterdayDate })   || null  // fasting window
   const streak        = await getStreakCount(date)
   const { dietetics, plan } = await getGoalContext(date)
+  const personal = await personalFor(date)
   const { dietScore, fastingScore, workoutScore, sleepScore, calorieScore, bonus, total } =
-    computeScore(diet, workout, sleep, weights, customOptions, yesterdayDiet, dietetics, plan)
+    computeScore(diet, workout, sleep, weights, customOptions, yesterdayDiet, dietetics, plan, personal)
 
   const record = {
     date,
@@ -237,13 +256,24 @@ export async function isSickDay(date = today()) {
   return !!(await db.sick_days.get(date))
 }
 
-// Sets the days aside: their scores go, their logs stay.
-export async function markSickDays(dates) {
+// 'sick', 'rest' or null: a rest day is set aside like a sick day, but it is a choice
+export async function getDayKind(date = today()) {
+  const row = await db.sick_days.get(date)
+  return row ? (row.kind === 'rest' ? 'rest' : 'sick') : null
+}
+
+// Sets the days aside: their scores go, their logs stay. A rest day keeps its water goal.
+export async function markSickDays(dates, kind = 'sick') {
   const now = new Date().toISOString()
-  await db.sick_days.bulkPut(dates.map(date => ({ date, created_at: now })))
+  await db.sick_days.bulkPut(dates.map(date => (kind === 'rest' ? { date, created_at: now, kind: 'rest' } : { date, created_at: now })))
   for (const date of dates) {
     await recomputeScore(date)
     const water = await db.water_logs.get({ date })
+    if (kind === 'rest') {
+      // A day that was sick has no water goal; a rest day has its usual one back
+      if (water && !water.goal_ml) await db.water_logs.update(water.id, { goal_ml: (await currentWaterGoal(date)).targetMl })
+      continue
+    }
     if (water) await db.water_logs.update(water.id, { goal_ml: 0 })
   }
 }
@@ -271,7 +301,8 @@ export async function getMissedDays() {
 async function currentWaterGoal(date = today()) {
   // The generic goal is not meant for someone who is acutely ill (see
   // docs/water_intake_logic.md §8), so a sick day has none.
-  if (await db.sick_days.get(date)) return { mode: 'sick', basis: 'sick', targetMl: 0 }
+  const day = await db.sick_days.get(date)
+  if (day && day.kind !== 'rest') return { mode: 'sick', basis: 'sick', targetMl: 0 }
   const rows = await db.tracker_config.toArray()
   const config = {}
   rows.forEach(r => { config[r.key] = r.value })
@@ -420,14 +451,7 @@ export async function saveGoalEntry(entry, date = today()) {
 }
 
 // ── Net calories ──────────────────────────────────────────────────────────────
-const weightAt = (sortedWeights, date) => {
-  let found = null
-  for (const w of sortedWeights) {
-    if (w.date > date) break
-    if (w.weight_kg > 0) found = w.weight_kg
-  }
-  return found
-}
+const parseList = (raw) => { try { const v = JSON.parse(raw || '[]'); return Array.isArray(v) ? v : [] } catch { return [] } }
 
 // Net for each date in a range, derived from the logs and never stored.
 export async function getEnergyDays(start, end) {
@@ -439,23 +463,7 @@ export async function getEnergyDays(start, end) {
     getWeightEntries(),
     db.sick_days.toArray(),
   ])
-  const sick = toSickSet(sickRows)
-  const dietMap = Object.fromEntries(diets.map(d => [d.date, d]))
-  const workoutMap = Object.fromEntries(workouts.map(w => [w.date, w]))
-  const useDevice = config.use_device_calories === 'true'
-
-  const out = []
-  for (let d = parseISO(start); format(d, 'yyyy-MM-dd') <= end; d = addDays(d, 1)) {
-    const date = format(d, 'yyyy-MM-dd')
-    if (date > today()) break
-    const dietetics = dieteticsFromConfig(config, weightAt(weights, date), date)
-    const day = computeNet({
-      diet: dietMap[date], workout: workoutMap[date], dietetics,
-      date, today: today(), sick: sick.has(date), useDevice,
-    })
-    if (day) out.push({ ...day, formulaMaintenance: dietetics.maintenance })
-  }
-  return out
+  return buildEnergyDays({ config, diets, workouts, weights, sickRows, start, end, today: today() })
 }
 
 export async function getDayEnergy(date) {
@@ -473,10 +481,149 @@ export async function getMaintenanceCheck() {
   // then can say whether it needs changing again.
   if ((plan?.maintenanceOffset || plan?.burnOffset) && plan.from > start) start = plan.from
   const [days, weights] = await Promise.all([getEnergyDays(start, end), getWeightEntries(start, end)])
-  return {
-    plan,
-    ...checkMaintenance({ days, weights, current: plan || {} }),
+  const check = { plan, ...checkMaintenance({ days, weights, current: plan || {} }) }
+
+  // The Reality check looks back a fixed six weeks: working maintenance does not depend on
+  // the offsets, so a correction made last month does not blind it.
+  const rStart = format(subDays(new Date(), WINDOW_DAYS), 'yyyy-MM-dd')
+  const [rweights, workouts, rdiets, rworkouts, sickRows, allWeights] = await Promise.all([
+    getWeightEntries(rStart, end), getRecentWorkouts(35),
+    db.diet_logs.where('date').between(rStart, end, true, true).toArray(),
+    db.workout_logs.where('date').between(rStart, end, true, true).toArray(),
+    db.sick_days.toArray(), getWeightEntries(),
+  ])
+  const rdays = buildEnergyDays({
+    config: rebaseConfig(config, today()), diets: rdiets, workouts: rworkouts, weights: allWeights, sickRows,
+    start: rStart, end, today: today(),
+  })
+  const male = config.gender === 'm' || config.gender === 'male'
+  const reality = buildReality({ days: rdays, weights: rweights, current: plan || {}, floorKcal: male ? 1500 : 1200 })
+  const latestKg = allWeights.length ? allWeights[allWeights.length - 1].weight_kg : null
+  const nowDietetics = latestKg ? dieteticsFromConfig(config, latestKg, today()) : null
+  if (reality.ready && nowDietetics) { reality.appEstimate = nowDietetics.maintenance; reality.appTarget = nowDietetics.energy }
+  const basis = basisOn(config)
+  const formulaIsMifflin = basis?.formula === 'mifflin'
+  const activity = suggestActivity({ workouts, current: basis?.activity || config.activity_level || 'lightly_active' })
+  const partialDays = rdays.filter(d => d.partial).map(d => ({ date: d.date, eaten: d.eaten }))
+  const plateau = reality.ready
+    ? detectPlateau({ weights: rweights, expectedKgPerWeek: reality.expectedKgPerWeek, goal: plan?.goal })
+    : null
+  const recalcUndo = (() => { try { return JSON.parse(config.recalc_undo || 'null') } catch { return null } })()
+
+  // What "recalculate" would do to the target, so the question can show it before it is asked
+  let preview = null
+  if (nowDietetics && (!formulaIsMifflin || activity?.changes)) {
+    const rc = recalcPlan(config, today(), { formula: 'mifflin', activity: activity?.changes ? activity.level : (config.activity_level || 'lightly_active') })
+    const next = dieteticsFromConfig(rc.config, latestKg, today())
+    if (next) preview = {
+      fromMaintenance: nowDietetics.maintenance, toMaintenance: next.maintenance,
+      fromEnergy: nowDietetics.energy, toEnergy: next.energy,
+      activity: activity?.changes ? activity.level : null, activityLabel: activity?.changes ? activity.label : null,
+    }
   }
+
+  return {
+    ...check,
+    reality, activity, formulaIsMifflin, plateau, partialDays, preview,
+    causes: reality.ready ? causesFor({ reality, activity, formulaIsMifflin }) : [],
+    canRecalculate: !!(plan || config.height_cm) && (!formulaIsMifflin || !!activity?.changes),
+    recalcKind: !formulaIsMifflin ? 'formula' : activity?.changes ? 'activity' : null,
+    recalcUndo: recalcUndo && recalcUndo.date === today() ? recalcUndo : null,
+  }
+}
+
+// Switches the calorie formula, and the activity level if the person accepts it, from
+// today. Earlier days keep what they were lived under. Returns what the new target would be.
+export async function applyRecalculation({ activity = null } = {}) {
+  await seedDefaults()
+  const config = await configMap()
+  const date = today()
+  const result = recalcPlan(config, date, { formula: 'mifflin', activity: activity || config.activity_level })
+  await saveConfig({ key: 'energy_basis_history', value: JSON.stringify(result.basis) })
+  if (result.config.body_goal_history !== config.body_goal_history) await saveConfig({ key: 'body_goal_history', value: result.config.body_goal_history })
+  if (activity) await saveConfig({ key: 'activity_level', value: activity })
+  await saveConfig({ key: 'recalc_undo', value: JSON.stringify(result.undo) })
+  return recomputeScore(date)
+}
+
+// Puts back exactly what was there before today's recalculation.
+export async function undoRecalculation() {
+  const config = await configMap()
+  let undo = null
+  try { undo = JSON.parse(config.recalc_undo || 'null') } catch {}
+  if (!undo) return null
+  const put = async (key, value) => (value == null ? db.tracker_config.delete(key) : saveConfig({ key, value }))
+  await put('energy_basis_history', undo.energy_basis_history)
+  await put('body_goal_history', undo.body_goal_history)
+  if (undo.activity_level != null) await saveConfig({ key: 'activity_level', value: undo.activity_level })
+  await db.tracker_config.delete('recalc_undo')
+  return recomputeScore(today())
+}
+
+// A change of activity level is dated once the energy basis is, so earlier days keep theirs.
+// Without a dated basis (the original rules) the setting simply changes, as it always did.
+export async function syncEnergyBasis(activity) {
+  const config = await configMap()
+  const history = basisHistory(config)
+  if (!history.length) return false
+  const now = basisOn(config, today())
+  if (now && now.activity === activity) return false
+  await saveConfig({ key: 'energy_basis_history', value: JSON.stringify(withBasisEntry(history, today(), { formula: now?.formula || 'harris', activity })) })
+  await recomputeScore(today())
+  return true
+}
+
+// Back to the original formula from today, keeping the activity level. A correction is left as it is:
+// it was measured against whichever formula was in use, so the Reality check offers a fresh one.
+export async function revertToOriginalFormula() {
+  const config = await configMap()
+  const history = basisHistory(config)
+  const now = basisOn(config, today())
+  const activity = now?.activity || config.activity_level || 'lightly_active'
+  const base = history.length ? history : [{ from: '2000-01-01', formula: 'harris', activity }]
+  await saveConfig({ key: 'energy_basis_history', value: JSON.stringify(withBasisEntry(base, today(), { formula: 'harris', activity })) })
+  return recomputeScore(today())
+}
+
+// A day the person says was a whole day's food, even though it looks light
+export async function confirmCompleteDay(date) {
+  const config = await configMap()
+  const list = parseList(config.complete_days)
+  if (!list.includes(date)) list.push(date)
+  await saveConfig({ key: 'complete_days', value: JSON.stringify(list.sort().slice(-180)) })
+}
+
+export async function getForecast() {
+  const weights = await getWeightEntries(format(subDays(new Date(), 60), 'yyyy-MM-dd'))
+  return forecastWeight(weights)
+}
+
+// ── Personal targets ─────────────────────────────────────────────────────────
+// Turned on from today, so no earlier day is rescored.
+export async function enablePersonalTargets() {
+  const config = await configMap()
+  const diets = await db.diet_logs.where('date').aboveOrEqual(format(subDays(new Date(), 30), 'yyyy-MM-dd')).toArray()
+  await saveConfig({ key: 'personal_targets', value: enableTargets(diets, today(), config.personal_targets) })
+  return recomputeScore(today())
+}
+
+// Ends the current period from today. Earlier days keep the rules they were scored under.
+export async function disablePersonalTargets() {
+  const config = await configMap()
+  if (!config.personal_targets) return null
+  await saveConfig({ key: 'personal_targets', value: disableTargets(config, today()) })
+  return recomputeScore(today())
+}
+
+// Gives the stepping dinner target its start once enough dinners are logged
+export async function refreshPersonalTargets() {
+  const config = await configMap()
+  if (!config.personal_targets) return false
+  const diets = await db.diet_logs.where('date').aboveOrEqual(format(subDays(new Date(), 30), 'yyyy-MM-dd')).toArray()
+  const next = withDinnerStart(config, diets, today())
+  if (!next) return false
+  await saveConfig({ key: 'personal_targets', value: next })
+  return true
 }
 
 // What the user has eaten lately, for suggesting foods they already like.

@@ -48,7 +48,7 @@ public class DrinksWidget extends BaseWidget {
 
         boolean small = size.layout == R.layout.widget_drinks_xs;
         v.setTextViewText(R.id.d_total, WidgetKit.litres(ml));
-        String of = reached ? (width >= 170 ? "Goal reached" : "Reached") : goal > 0 ? "of " + WidgetKit.litres(goal) : state.sick() ? "Sick day" : "today";
+        String of = reached ? (width >= 170 ? "Goal reached" : "Reached") : goal > 0 ? "of " + WidgetKit.litres(goal) : state.ill() ? "Sick day" : "today";
         v.setTextViewText(R.id.d_of, of);
         p.text(v, R.id.d_of, reached ? WidgetPalette.SUCCESS : WidgetPalette.MUTED);
         v.setTextViewText(R.id.d_size, glass + " mL glass");

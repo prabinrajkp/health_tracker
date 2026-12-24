@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { format, parseISO } from 'date-fns'
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts'
@@ -101,9 +102,139 @@ export function NetWeek({ days }) {
 
 const fmtKg = (n) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(n)} kg`
 
-function ScaleCheck({ check, onApply }) {
+const kcal = (n) => Math.round(n / 10) * 10
+
+// Sets the logs beside the scale and says plainly what could explain a gap. It never says
+// the logs are wrong: it cannot tell a high activity setting from food that was not logged.
+function RealityCard({ check, onApply, onRecalculate }) {
+  const navigate = useNavigate()
+  const [confirming, setConfirming] = useState(false)
+  const { plan, reality: r, causes, plateau, partialDays, preview, activity } = check
+  const s = r.suggestion
+  const corrected = plan && (plan.maintenanceOffset || plan.burnOffset)
+  const estimate = r.appEstimate ?? r.estimateMaintenance
+
+  return (
+    <div className="card space-y-3">
+      <p className="text-xs font-semibold text-brand-light">Reality check, last 6 weeks</p>
+      <p className="text-base text-text-primary leading-relaxed">
+        Your logs and weight suggest you keep your weight at about <b>{kcal(r.workingMaintenance).toLocaleString()} kcal</b> a day, in what you log.
+        The app's estimate is {kcal(estimate).toLocaleString()}.
+      </p>
+      <p className="text-sm text-text-secondary">
+        The estimate expects {fmtKg(r.expectedKgPerWeek)} a week. Your weight changed {fmtKg(r.actualKgPerWeek)} a week
+        {r.uncertaintyKgPerWeek != null ? ` (give or take ${r.uncertaintyKgPerWeek} kg)` : ''}.
+      </p>
+
+      {plateau && (
+        <div className="rounded-xl bg-surface-elevated p-3 space-y-1.5">
+          <p className="text-sm font-semibold text-text-primary">Your weight has held steady for about {plateau.weeks} weeks</p>
+          <p className="text-sm text-text-secondary">That happens, and it is information, not a failure. Options:</p>
+          <ul className="text-sm text-text-secondary list-disc pl-5 space-y-0.5">
+            {plateau.options.map(o => <li key={o}>{o}</li>)}
+          </ul>
+        </div>
+      )}
+
+      {(r.belowResting) && (
+        <p className="text-sm text-text-secondary">
+          That is below what a body uses at rest, so some of what you eat is probably not being written down. That is common, and it is the first thing worth checking.
+        </p>
+      )}
+
+      {causes?.length > 0 && (
+        <details className="group">
+          <summary className="text-sm font-semibold text-brand-light py-1 cursor-pointer">What could explain it</summary>
+          <div className="pt-2 space-y-2.5">
+            {causes.map(c => (
+              <div key={c.id} className="text-sm">
+                <p className="font-semibold text-text-primary">{c.title}</p>
+                <p className="text-text-secondary">{c.text}</p>
+                {c.id === 'activity' && check.canRecalculate && preview && (
+                  <button onClick={onRecalculate} className="text-sm font-semibold text-brand-light py-1.5 active:opacity-70">
+                    Recalculate{activity?.changes ? ` as “${activity.label}”` : ''}: target {preview.fromEnergy.toLocaleString()} → {preview.toEnergy.toLocaleString()}
+                  </button>
+                )}
+                {c.id === 'logs' && (
+                  <button onClick={() => navigate('/log?tab=food')} className="text-sm font-semibold text-brand-light py-1.5 active:opacity-70">
+                    Open today's food log
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+
+      {partialDays?.length > 0 && (
+        <p className="text-xs text-text-muted">
+          {partialDays.length} day{partialDays.length === 1 ? '' : 's'} looked partly logged and {partialDays.length === 1 ? 'was' : 'were'} left out of this.
+        </p>
+      )}
+
+      {s ? (
+        !plan ? (
+          <button onClick={() => navigate('/settings?section=body')} className="btn-ghost w-full">Choose a body goal first</button>
+        ) : s.wide ? (
+          confirming ? (
+            <div className="rounded-xl border border-surface-border p-3 space-y-2">
+              <p className="text-sm text-text-primary">
+                Your target would become about <b>{s.targetAfter.toLocaleString()} kcal</b> a day. It is based on what you log:
+                if some food is missing, your real maintenance is higher, and this figure is then lower than it needs to be.
+                It starts today and you can undo it.
+              </p>
+              <div className="flex gap-2">
+                <button onClick={() => { setConfirming(false); onApply({ maintenanceOffset: s.maintenanceOffset, burnOffset: s.burnOffset }) }} className="btn-primary flex-1">Apply</button>
+                <button onClick={() => setConfirming(false)} className="btn-ghost flex-1">Cancel</button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <p className="text-sm text-text-secondary">
+                {r.strong ? 'Six weeks of steady data allow a correction larger than 20% of the formula.' : 'This is a large correction.'}
+                {s.atFloor ? ' The burn estimate stops at your resting rate.' : ''}
+              </p>
+              <button onClick={() => setConfirming(true)} className="btn-primary w-full">Review the larger correction</button>
+            </>
+          )
+        ) : (
+          <>
+            <p className="text-sm text-text-secondary">
+              Your working maintenance looks about {Math.abs(s.change)} kcal {s.change > 0 ? 'higher' : 'lower'} than the estimate. This also absorbs any habit in how you log.
+            </p>
+            <button onClick={() => onApply({ maintenanceOffset: s.maintenanceOffset, burnOffset: s.burnOffset })} className="btn-primary w-full">Use this figure</button>
+          </>
+        )
+      ) : r.atLimit ? (
+        <p className="text-sm text-text-secondary">
+          Your correction is already as large as it is allowed to go, and your logs still predict about {Math.abs(r.atLimit.gapKcal).toLocaleString()} kcal
+          a day {r.atLimit.gapKcal > 0 ? 'more weight gain' : 'more weight loss'} than the scale shows. That usually means some food is not being written down, so a week of logging everything is the best next step.
+        </p>
+      ) : (
+        <p className="text-sm text-text-secondary">Close enough that your estimate needs no change.</p>
+      )}
+
+      {check.canRecalculate && preview && !causes?.some(c => c.id === 'activity') && (
+        <button onClick={onRecalculate} className="text-sm font-semibold text-brand-light py-1 active:opacity-70">
+          Recalculate your targets: {preview.fromEnergy.toLocaleString()} → {preview.toEnergy.toLocaleString()} kcal
+        </button>
+      )}
+      {check.recalcUndo && (
+        <button onClick={check.onUndoRecalc} className="text-sm font-semibold text-brand-light py-1 active:opacity-70">Undo today's recalculation</button>
+      )}
+      {corrected ? (
+        <button onClick={() => onApply({ maintenanceOffset: 0, burnOffset: 0 })} className="text-sm font-semibold text-brand-light py-1">
+          Back to the formula estimate
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
+function ScaleCheck({ check, onApply, onRecalculate }) {
   const navigate = useNavigate()
   if (!check) return null
+  if (check.reality?.ready) return <RealityCard check={check} onApply={onApply} onRecalculate={onRecalculate} />
   const { plan, suggestion } = check
   const corrected = plan && (plan.maintenanceOffset || plan.burnOffset)
 
@@ -157,7 +288,7 @@ function ScaleCheck({ check, onApply }) {
   )
 }
 
-export function NetMonth({ days, check, onApply }) {
+export function NetMonth({ days, check, onApply, onRecalculate }) {
   const s = summariseNet(days || [])
   if (!s && !check) return null
   return (
@@ -179,7 +310,7 @@ export function NetMonth({ days, check, onApply }) {
       ) : (
         <p className="text-sm text-text-secondary">No complete days this month yet.</p>
       )}
-      <ScaleCheck check={check} onApply={onApply} />
+      <ScaleCheck check={check} onApply={onApply} onRecalculate={onRecalculate} />
     </section>
   )
 }

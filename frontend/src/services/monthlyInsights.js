@@ -1,4 +1,5 @@
 import { format, startOfWeek, endOfWeek, eachWeekOfInterval } from 'date-fns'
+import { believableHours } from './sleepGuard'
 import { gradeFor } from './scoreMeta'
 
 function buildNarrative({ avgScore, trend, daysLogged, monthName, avgSleep, workoutSessions, junkFoodDays, lateDinnerDays, fastingOn }) {
@@ -44,7 +45,7 @@ function buildStoryArc({ pastScores, workoutMap, sleepMap, year, month }) {
     const avg = Math.round(wScores.reduce((a, s) => a + s.total_score, 0) / wScores.length)
     const wDates = wScores.map(s => s.date)
     const workouts = wDates.filter(d => workoutMap[d]?.exercise_done).length
-    const shours   = wDates.map(d => sleepMap[d]?.sleep_hours || 0).filter(h => h > 0)
+    const shours   = wDates.map(d => believableHours(sleepMap[d]?.sleep_hours)).filter(h => h > 0)
     const avgSleepH = shours.length ? Math.round(shours.reduce((a, b) => a + b, 0) / shours.length * 10) / 10 : 0
 
     const [theme, emoji] =
@@ -93,7 +94,7 @@ export function computeMonthlyInsights({ scores, prevScores, dietLogs, workoutLo
   const trend        = prevAvgScore !== null ? avgScore - prevAvgScore : null
 
   const avgSteps    = Math.round(dates.reduce((a, d) => a + (workoutMap[d]?.steps || 0), 0) / daysLogged)
-  const sleepHours  = dates.map(d => sleepMap[d]?.sleep_hours || 0).filter(h => h > 0)
+  const sleepHours  = dates.map(d => believableHours(sleepMap[d]?.sleep_hours)).filter(h => h > 0)
   const avgSleep    = sleepHours.length ? Math.round(sleepHours.reduce((a, b) => a + b, 0) / sleepHours.length * 10) / 10 : 0
   const workoutSessions = dates.filter(d => workoutMap[d]?.exercise_done).length
   const lateDinnerDays  = dates.filter(d => {

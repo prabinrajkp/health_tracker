@@ -4,7 +4,7 @@ import { Utensils, Footprints, Moon, Check } from 'lucide-react'
 import { Capacitor } from '@capacitor/core'
 import { Haptics, ImpactStyle } from '@capacitor/haptics'
 import useStore from '../store/useStore'
-import { isSickDay } from '../api/client'
+import { getDayKind } from '../api/client'
 import { planNudges } from '../services/nudgePlanner'
 import FoodSection from './log/FoodSection'
 import MoveSection from './log/MoveSection'
@@ -23,12 +23,12 @@ export default function Log() {
   const { fetchTodayScore } = useStore()
   const [tab, setTab]     = useSubTab('log', TABS.map(t => t.id), 'food', TAB_ALIAS)
   const [saved, setSaved] = useState(false)
-  const [sickToday, setSickToday] = useState(false)
+  const [dayKind, setDayKind] = useState(null)
   const savedTimer  = useRef(null)
   const touchStartX = useRef(null)
 
   useEffect(() => () => clearTimeout(savedTimer.current), [])
-  useEffect(() => { isSickDay().then(setSickToday).catch(() => {}) }, [])
+  useEffect(() => { getDayKind().then(setDayKind).catch(() => {}) }, [])
 
   // Everything the old Save button did besides writing the record: refresh the
   // score, re-plan today's notifications, and confirm — quietly, once per change.
@@ -57,7 +57,7 @@ export default function Log() {
         <div className="flex-1">
           <h1 className="t-title">Log</h1>
           <p className="text-sm text-text-muted">
-            {format(new Date(), 'EEEE, MMM d')}{sickToday && ' · Sick day: kept, not scored'}
+            {format(new Date(), 'EEEE, MMM d')}{dayKind && ` · ${dayKind === 'rest' ? 'Rest day' : 'Sick day'}: kept, not scored`}
           </p>
         </div>
         <span className={`flex items-center gap-1 text-sm font-semibold text-success transition-opacity duration-300 ${saved ? 'opacity-100' : 'opacity-0'}`}

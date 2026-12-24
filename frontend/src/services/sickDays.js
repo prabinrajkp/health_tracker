@@ -8,7 +8,18 @@ export const CATCH_UP_MAX_DAYS = 7   // how far back the "were you unwell?" prom
 
 const key = (d) => format(d, 'yyyy-MM-dd')
 
+// Every day set aside: no score, no XP, and streaks pause across it. A planned rest day
+// ({ kind: 'rest' }) is set aside the same way, so this set holds both.
 export const toSickSet = (rows = []) => new Set(rows.map(r => (typeof r === 'string' ? r : r?.date)).filter(Boolean))
+
+export const isRestRow = (row) => row?.kind === 'rest'
+
+// Only the days someone was unwell. A rest day is a choice, not an illness: it gets no
+// "Still unwell?" prompt, no get-well note, and its food still counts toward calorie maths.
+export const toSickOnlySet = (rows = []) =>
+  new Set(rows.filter(r => typeof r === 'string' || !isRestRow(r)).map(r => (typeof r === 'string' ? r : r?.date)).filter(Boolean))
+
+export const toRestSet = (rows = []) => new Set(rows.filter(isRestRow).map(r => r.date))
 
 // True when `later` follows `earlier` with nothing but sick days in between,
 // so a streak carries across. Sick days themselves add nothing to the count.

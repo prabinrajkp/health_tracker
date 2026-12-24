@@ -2,6 +2,39 @@
 
 All notable changes to this project are documented here.
 
+## [v4.43] — 2026-12-24
+
+Calorie numbers that match the scale, scores that fit your own rhythm, and a safer backup, built from a real month of logs. See `docs/real_data_insights_plan.md`.
+
+### Added
+- **Reality check on Progress → Month** — sets what your logs predict beside what the scale did, over the last six weeks, and says plainly what could explain a gap: the activity setting, food that is not written down, or normal variation. It notices six flat weeks against an expected loss, and calmly lists options. Days that look partly logged are left out, and "That was everything" counts one back in
+- **Recalculate your calorie targets** — a one-tap switch to the Mifflin–St Jeor formula, with the activity level your steps and workouts suggest, from today. Earlier days keep the figures they were lived under, a calorie correction made against the old formula is reset, and Undo puts everything back exactly. Also in Settings → Body. New users start on it
+- **A larger correction after six steady weeks** — with at least 16 weigh-ins and 28 complete days, the burn estimate may move more than 20% when you confirm, never below your resting rate. The target itself stays within 20% of the formula and above the usual floor. The confirm step shows the resulting target
+- **Where you are likely to be** on the Weight page — a level (the mean of your last 10 days) with a range from your own scatter, wider while weight is clearly moving, and how many weigh-ins it rests on. Never a line pointing down, and never your goal's pace shown as a prediction. A "How long to your target" table gives what you would eat and how long it could take, in what you log, with no row under the 1,500 kcal floor
+- **Patterns tab on Progress** — your usual bedtime, wake time and dinner, how your week runs, your forecast, and how things are going, all worked out on your phone. Includes a bedtime stretch goal that moves 15 minutes earlier at a time
+- **Score sleep and dinner against your own rhythm** (Settings → Scoring rules, offered once on Today) — each day keeps the better of the fixed rule and one built from your usual times, so points only go up. The dinner target starts at your usual dinner and steps 15 minutes earlier each week to 9 PM. Starts today; no earlier day is rescored
+- **Rest day** — a planned day off: no score, streak safe, drinks goal stays, and no "Still unwell?" or get-well note. Offered once, only if most of the days you marked sick were weekends. Widgets say "Rest day"
+- **Better than X% of your last 30 days** beside your grade (shown at 50% or more), so progress shows even while the grade is a D
+- **One question at a time on Today** — a long timer, a day that looks light, a new formula, a reminder you keep ignoring, a drifting week, a water question. Each can be put off. Calorie questions stay away when calories are hidden
+- **A check-in when things slow down** — three weeks of falling training, steps or logging brings one private card with a smaller goal for the week. Never a notification
+- **Your own protein foods** — the foods you already eat that carry protein, when you are short of your target
+
+### Changed
+- **Backups no longer contain your AI keys** — the JSON file is safe to keep or share. Restoring keeps the keys already on your phone, and an older backup fills a missing key. Rules made since (formula, personal rhythm) are cleared if the backup has none, so old history is never read under new rules
+- **Android's automatic cloud backup no longer includes the app's data** — its web storage holds your logs and keys and cannot be backed up in part. The JSON backup (Settings → Export & backup) is how to keep or move your data
+- **Protein targets use an adjusted weight at BMI 30 or more** — 1.2 to 1.5 g per kilo of adjusted weight when losing weight (ESPEN), about 110 to 140 g where 200 or more was shown. The drinks goal does the same
+- **Fewer nudges** — Coach sends at most two beside the two reminders (was four), so at most four a day. The dinner reminder follows your usual dinner when left on its default, and does not promise points already lost
+- **Reminders ask before they nag** — a bedtime or dinner reminder ignored four times in five over two weeks offers to move to your usual time or stop
+- **Nudge results are counted honestly** — the drinks check is "seen", not "acted", the evening log counts only a meal written after it, and a stopped timer counts for the wake reminder. Old results are reclassified once. The rule-written comparison group is one day in four
+
+### Fixed
+- **A sleep timer left running saved nights of 45 and 71 hours** — over 14 hours it asks before saving, over 20 it is discarded, and a stop on the widget asks next time you open the app. A night over 14 hours earns no sleep points and is left out of averages and badges
+- **The late-night penalty hit someone who always sleeps after midnight, every night** — with your own rhythm on, it applies only to a night well past your usual time
+- **A bedtime reminder after midnight was always counted as ignored**
+- **Restoring a backup onto a phone that already had entries failed** — a day the phone already had (a score made at setup, a weigh-in) clashed with the backup's row for that day, and the whole restore stopped. The backup's day now replaces the phone's, as the screen always said
+
+---
+
 ## [v4.42] — 2026-12-17
 
 Fixes AI features that were failing or taking minutes, found by testing every model with real keys. See the follow-up in `docs/ai_usage_plan.md`.

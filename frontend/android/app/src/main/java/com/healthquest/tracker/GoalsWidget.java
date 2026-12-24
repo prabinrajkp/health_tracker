@@ -59,7 +59,7 @@ public class GoalsWidget extends BaseWidget {
         v.setTextViewText(R.id.g_streak, streak + (streak == 1 ? " day" : " days"));
 
         // Goals are for today only: after midnight or on a sick day they say so instead
-        String message = state.sick() ? "Sick day. Goals can wait." : !state.fresh ? "Open the app to see today's goals" : null;
+        String message = state.sick() ? (state.rest() ? "Rest day. Goals can wait." : "Sick day. Goals can wait.") : !state.fresh ? "Open the app to see today's goals" : null;
         WidgetKit.show(v, R.id.g_msg, message != null);
         WidgetKit.show(v, R.id.g_rows, message == null);
         WidgetKit.show(v, R.id.g_count, message == null);

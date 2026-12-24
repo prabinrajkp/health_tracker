@@ -138,3 +138,31 @@ describe('widget data', () => {
     expect(base({ timerStart: at(12).getTime() }).nextNoSleep).toEqual([])
   })
 })
+
+describe('a planned rest day', () => {
+  const base = (over = {}) => buildWidgetData({
+    config: { ...adult, body_goal_history: goal('lose') },
+    score: score(72), streak: 4,
+    diet: { date: TODAY, meal_items: [meal('breakfast', 500), meal('lunch', 700)] },
+    workout: { date: TODAY, steps: 4200 }, sleep: { date: TODAY, sleep_time: '23:10', sleep_hours: 7 },
+    scores: [score(72), { date: '2026-11-02', total_score: 85 }, { date: '2026-11-03', total_score: 45 }],
+    weights: [weighIn('2026-10-01', 82), weighIn('2026-11-03', 80.4)],
+    waterEntries: [{ id: 'a', ml: 250 }], waterGoalMl: 2400,
+    ...over,
+  }, at(13))
+  it('has no score and no next step, like a sick day, but keeps the drinks goal and still counts its food', () => {
+    const d = base({ sick: [TODAY], rest: [TODAY], waterGoalMl: 2500 })
+    expect(d.sick).toBe(true)
+    expect(d.rest).toBe(true)
+    expect(d.score).toBeNull()
+    expect(d.next).toEqual([])
+    expect(d.drinks.goalMl).toBe(2500)
+    expect(d.calories.state).not.toBe('sick')
+    expect(d.goals.rest).toBe(true)
+  })
+  it('is marked as a rest day on the week, and is not a rest day when only sick', () => {
+    expect(base({ sick: ['2026-11-03'], rest: ['2026-11-03'] }).week.days[1].rest).toBe(true)
+    expect(base({ sick: ['2026-11-03'] }).week.days[1].rest).toBe(false)
+    expect(base({ sick: [TODAY] }).rest).toBe(false)
+  })
+})

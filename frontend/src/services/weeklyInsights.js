@@ -1,4 +1,5 @@
 import { startOfWeek, endOfWeek, format, addWeeks } from 'date-fns'
+import { believableHours } from './sleepGuard'
 import { stepTargets, gradeFor } from './scoreMeta'
 
 // ── Week boundary helpers ────────────────────────────────────────────────────
@@ -105,7 +106,7 @@ export function computeWeeklySummary({
   const daysLogged = pastScores.length
 
   const stepsList       = dates.map(d => workoutMap[d]?.steps || pastScores.find(s => s.date === d)?.steps || 0)
-  const sleepHoursList  = dates.map(d => sleepMap[d]?.sleep_hours || 0).filter(h => h > 0)
+  const sleepHoursList  = dates.map(d => believableHours(sleepMap[d]?.sleep_hours)).filter(h => h > 0)
   const avgSteps        = Math.round(safeAvg(stepsList))
   const avgSleep        = Math.round(safeAvg(sleepHoursList) * 10) / 10
   const totalSteps      = stepsList.reduce((a, b) => a + b, 0)
@@ -150,7 +151,7 @@ export function computeWeeklySummary({
   const prevSessions      = prevDates.filter(d => prevWorkoutMap[d]?.exercise_done).length
   const prevLateDinners   = prevDates.filter(d => isLateDinner(prevDietMap[d])).length
   const prevBreakfastDays = prevDates.filter(d => hasBreakfast(prevDietMap[d])).length
-  const prevAvgSleep      = Math.round(safeAvg(prevDates.map(d => prevSleepMap[d]?.sleep_hours || 0).filter(h => h > 0)) * 10) / 10
+  const prevAvgSleep      = Math.round(safeAvg(prevDates.map(d => believableHours(prevSleepMap[d]?.sleep_hours)).filter(h => h > 0)) * 10) / 10
 
   // ── Wins ─────────────────────────────────────────────────────────────────
   const wins = []
@@ -196,7 +197,7 @@ export function computeWeeklySummary({
   const damage = []
 
   if (lateDinnerDays >= 3)
-    damage.push({ key: 'late_dinner', text: `${lateDinnerDays} late dinners (after 9 PM)`, detail: dinnerCost ? `Each one cost ${dinnerCost} pts` : 'Each one shortens your fasting window' })
+    damage.push({ key: 'late_dinner', text: `${lateDinnerDays} late dinners (after 9 PM)`, detail: dinnerCost ? `Up to ${dinnerCost} pts each` : 'Each one shortens your fasting window' })
 
   if (poorSleepDays >= 3)
     damage.push({ key: 'poor_sleep', text: `Sleep <7h on ${poorSleepDays} days`, detail: 'Short nights miss the sleep-duration points' })

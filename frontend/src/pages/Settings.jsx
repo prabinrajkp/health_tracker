@@ -17,7 +17,8 @@ import { estimateWaterGoal, resolveWaterGoal, formatLitres, waterTotals, goalMet
 import { splitFoods, ARCHIVE_AFTER_DAYS } from '../services/foodArchive'
 import { ruleTag, applyDrinkTag, isDrinkFood, clampMl, ML_LIMITS } from '../services/drinkTagging'
 import { stampTodayDrinkItems } from '../api/client'
-import { getFoodUsage, reviveFood, getEnergyDays } from '../services/localStore'
+import { getFoodUsage, reviveFood, getEnergyDays, syncEnergyBasis, applyRecalculation, undoRecalculation, revertToOriginalFormula, enablePersonalTargets, disablePersonalTargets } from '../services/localStore'
+import { basisOn } from '../services/energyBasis'
 import { NOTIFICATION_MODES, DEFAULT_NOTIFICATION_MODE } from '../services/reminders'
 import { planNudges } from '../services/nudgePlanner'
 import NudgeSettings, { NudgeDeveloperStats } from '../components/NudgeSettings'
@@ -32,6 +33,8 @@ import db, { DEFAULT_WEIGHTS } from '../services/db'
 import { ACTIVITY_PAC, LOSS_RATES, computeDietetics, computeBmi, ageFromBirthYear } from '../services/dietetics'
 import { BODY_GOALS, GAIN_PACES, UNDERWEIGHT_BMI, ADULT_AGE, planOn, checkGoal, defaultPace, defaultFasting } from '../services/bodyGoal'
 import { round10 } from '../services/energy'
+import { backupConfigRows, planRestore, DATE_TABLES } from '../services/backupSafety'
+import { isActive } from '../services/personalTargets'
 import { Toggle } from './log/shared'
 import { HealthConnect } from 'capacitor-health-connect'
 import { hasLlmKey, analyzeFoodWithAI, bulkAnalyzeFoodsWithAI, bulkTagDrinksWithAI } from '../services/llmApi'
@@ -132,6 +135,9 @@ export default function Settings() {
   const [birthYear, setBirthYear]     = useState('')
   const [gender, setGender]           = useState('')
   const [activityLevel, setActivityLevel] = useState('lightly_active')
+  const [formula, setFormula] = useState('harris')
+  const [personalOn, setPersonalOn] = useState(false)
+  const [restOn, setRestOn] = useState(false)
   const [lossRate, setLossRate]       = useState('standard')
   const [bodyGoal, setBodyGoal]       = useState('auto')   // 'auto' until the user chooses
   const [gainPace, setGainPace]       = useState('slow')
@@ -205,6 +211,9 @@ export default function Settings() {
       if (map.activity_level)      setActivityLevel(map.activity_level)
       else if (map.onboarding_activity) setActivityLevel(map.onboarding_activity)
       if (map.loss_rate)           setLossRate(map.loss_rate)
+      setFormula(basisOn(map)?.formula || 'harris')
+      setPersonalOn(isActive(map, format(new Date(), 'yyyy-MM-dd')))
+      setRestOn(map.rest_day_offer === 'yes')
       const plan = planOn(map)
       if (plan) {
         setBodyGoal(plan.goal)
@@ -534,6 +543,7 @@ export default function Settings() {
         saveConfig({ key: 'water_goal_custom_ml',  value: waterGoalCustom }),
         saveConfig({ key: 'water_glass_ml',        value: waterGlassMl }),
       ])
+      await syncEnergyBasis(activityLevel)
       await saveGoalIfChanged()
       await fetchConfig()
       // Anything already logged today picks up the drink tags just saved
@@ -542,6 +552,50 @@ export default function Settings() {
       toast.success('Settings saved')
     } catch { toast.error('Failed to save') }
     finally { setSaving(false) }
+  }
+
+  // After a dated switch the saved plan, activity level and formula are read again, so the form
+  // never writes an old correction back on the next save
+  const refreshSaved = async () => {
+    const items = await getConfig()
+    const map = {}
+    items.forEach(i => { map[i.key] = i.value })
+    setSavedPlan(planOn(map))
+    if (map.activity_level) setActivityLevel(map.activity_level)
+    setFormula(basisOn(map)?.formula || 'harris')
+    setPersonalOn(isActive(map, format(new Date(), 'yyyy-MM-dd')))
+    await fetchConfig(); await fetchTodayScore()
+  }
+
+  // The formula and the personal rules are dated switches: they act at once, from today, and are not part of Save
+  const switchToMifflin = async () => {
+    try {
+      await applyRecalculation({ activity: activityLevel })
+      await refreshSaved()
+      toast((t) => (
+        <span className="flex items-center gap-3">
+          <span>Recalculated from today</span>
+          <button className="font-semibold text-brand-light shrink-0" onClick={async () => {
+            toast.dismiss(t.id); await undoRecalculation(); await refreshSaved()
+          }}>Undo</button>
+        </span>
+      ), { duration: 8000 })
+    } catch { toast.error('Could not recalculate') }
+  }
+  const switchToOriginal = async () => {
+    try { await revertToOriginalFormula(); await refreshSaved(); toast.success('Back to the original formula from today') }
+    catch { toast.error('Could not switch') }
+  }
+  const togglePersonal = async (on) => {
+    try {
+      if (on) await enablePersonalTargets(); else await disablePersonalTargets()
+      await refreshSaved()
+      toast.success(on ? 'Scoring against your own rhythm from today' : 'Back to the fixed rules from today')
+    } catch { toast.error('Could not change that') }
+  }
+  const toggleRest = async (on) => {
+    try { await saveConfig({ key: 'rest_day_offer', value: on ? 'yes' : 'no' }); setRestOn(on); await fetchConfig() }
+    catch { toast.error('Could not change that') }
   }
 
   const handleExport = async () => {
@@ -641,7 +695,7 @@ export default function Settings() {
         // Stays at 1 — the import check is `!== 1`, so bumping would reject old backups.
         version: 1,
         exportedAt: format(new Date(), 'yyyy-MM-dd'),
-        data: { config, diet_logs: dietLogs, workout_logs: workoutLogs, sleep_logs: sleepLogs, daily_scores: scores, weight_logs: weightLogs, water_logs: waterLogs, sick_days: sickDays, nudge_log: nudgeLog },
+        data: { config: backupConfigRows(config), diet_logs: dietLogs, workout_logs: workoutLogs, sleep_logs: sleepLogs, daily_scores: scores, weight_logs: weightLogs, water_logs: waterLogs, sick_days: sickDays, nudge_log: nudgeLog },
       }
       const json = JSON.stringify(backup, null, 2)
       const filename = `health-backup-${format(new Date(), 'yyyy-MM-dd')}.json`
@@ -669,23 +723,30 @@ export default function Settings() {
       const text = await file.text()
       const backup = JSON.parse(text)
       if (!backup?.data || backup?.version !== 1) return toast.error('Invalid backup file')
-      const { config, diet_logs, workout_logs, sleep_logs, daily_scores, weight_logs, water_logs, sick_days, nudge_log } = backup.data
-      await Promise.all([
-        config?.length       && db.tracker_config.bulkPut(config),
-        diet_logs?.length    && db.diet_logs.bulkPut(diet_logs),
-        workout_logs?.length && db.workout_logs.bulkPut(workout_logs),
-        sleep_logs?.length   && db.sleep_logs.bulkPut(sleep_logs),
-        daily_scores?.length && db.daily_scores.bulkPut(daily_scores),
-        weight_logs?.length  && db.weight_logs.bulkPut(weight_logs),   // absent in pre-v4.20 backups
-        water_logs?.length   && db.water_logs.bulkPut(water_logs),     // absent in pre-v4.32 backups
-        sick_days?.length    && db.sick_days.bulkPut(sick_days),       // absent in pre-v4.35 backups
-        nudge_log?.length    && db.nudge_log.bulkPut(nudge_log),       // absent in pre-v4.37 backups
-      ].filter(Boolean))
-      // A sick day never has a score, whatever else the backup held for that date
-      if (sick_days?.length) await db.daily_scores.where('date').anyOf(sick_days.map(d => d.date)).delete()
+      const { diet_logs, workout_logs, sleep_logs } = backup.data
+      // Keys already on this phone are never overwritten, and a backup is never the way keys travel.
+      // Everything is written in one transaction: a file that fails halfway leaves the phone as it was.
+      const phoneConfig = await db.tracker_config.toArray()
+      const plan = planRestore(backup.data, phoneConfig)
+      await db.transaction('rw', [db.tracker_config, db.sick_days, db.nudge_log, ...DATE_TABLES.map(t => db[t])], async () => {
+        // Dated rules belong with the history they were made against: the backup's, or none
+        if (plan.staleKeys.length) await db.tracker_config.bulkDelete(plan.staleKeys)
+        if (plan.configRows.length) await db.tracker_config.bulkPut(plan.configRows)
+        // One row a day: the phone's own row for a day the backup has is replaced, never clashed with
+        for (const table of DATE_TABLES) {
+          const rows = plan.dated[table]
+          if (!rows.length) continue
+          await db[table].where('date').anyOf(rows.map(r => r.date)).delete()
+          await db[table].bulkPut(rows)    // no ids: each is added as a new row
+        }
+        if (plan.sick.length) await db.sick_days.bulkPut(plan.sick)           // absent in pre-v4.35 backups
+        if (plan.nudges.length) await db.nudge_log.bulkPut(plan.nudges)       // absent in pre-v4.37 backups
+        // A sick day never has a score, whatever else the backup held for that date
+        if (plan.sickDates.length) await db.daily_scores.where('date').anyOf(plan.sickDates).delete()
+      })
       await fetchConfig()
       toast.success(`Imported — ${diet_logs?.length ?? 0} diet · ${workout_logs?.length ?? 0} workout · ${sleep_logs?.length ?? 0} sleep logs`)
-    } catch { toast.error('Import failed — check the file format') }
+    } catch (err) { console.error('[Import]', err); toast.error('Import failed — check the file format') }
     finally { setImporting(false) }
   }
 
@@ -723,6 +784,7 @@ export default function Settings() {
         pac: ACTIVITY_PAC[activityLevel] ?? ACTIVITY_PAC.lightly_active,
         deficitKcal: LOSS_RATES.find(r => r.id === lossRate)?.deficit,
         plan: formPlan,
+        formula,
       })
     : null
   const modeLabel = NOTIFICATION_MODES.find(m => m.id === notificationMode)?.label ?? 'Standard'
@@ -730,7 +792,7 @@ export default function Settings() {
     { water_goal_mode: waterGoalMode, water_goal_custom_ml: waterGoalCustom },
     currentWeight ? Number(currentWeight) : null,
   )
-  const waterEstimate = estimateWaterGoal(currentWeight ? Number(currentWeight) : null)
+  const waterEstimate = estimateWaterGoal(currentWeight ? Number(currentWeight) : null, Number(heightCm) || null)
   const MENU_GROUPS = [
     { title: 'You', items: [
       { key: 'profile',    Icon: User,       label: 'Name',        desc: playerName || 'Not set' },
@@ -925,6 +987,19 @@ export default function Settings() {
             </div>
           </div>
 
+          <div className="card space-y-2">
+            <p className="section-label">Calorie formula</p>
+            <p className="text-sm text-text-secondary leading-relaxed">
+              {formula === 'mifflin'
+                ? 'Mifflin–St Jeor, the formula best supported for adults of all sizes. Days before you switched keep the formula they were lived under.'
+                : 'The original formula (revised Harris–Benedict), which runs about 10% higher than Mifflin–St Jeor for many heavier adults.'}
+            </p>
+            {formula === 'mifflin'
+              ? <button onClick={switchToOriginal} className="btn-ghost w-full">Go back to the original formula</button>
+              : <button onClick={switchToMifflin} className="btn-ghost w-full">Switch to Mifflin–St Jeor</button>}
+            {formula !== 'mifflin' && <p className="text-xs text-text-muted">Starts today and resets any calorie correction, which was measured against the old formula. You can undo it.</p>}
+          </div>
+
           {bodyGoal !== 'keep' && (
             <div>
               <label className="section-label block mb-1.5">Target weight (kg)</label>
@@ -1081,6 +1156,18 @@ export default function Settings() {
           <p className="text-xs text-text-muted px-1">
             Advanced. The defaults suit most people — change these only if you want the score to weigh things differently.
           </p>
+
+          <div>
+            <p className="section-label">Your own rhythm</p>
+            <div className="group-list">
+              <Toggle label="Score sleep and dinner against my own times"
+                sublabel="Each day keeps the better of the fixed rule and one built from your usual bedtime, wake time and dinner. Points can only go up. Applies from today"
+                checked={personalOn} onChange={togglePersonal} />
+              <Toggle label="Rest day option on Today"
+                sublabel="A planned day off: no score, your streak is safe, and the drinks goal stays"
+                checked={restOn} onChange={toggleRest} />
+            </div>
+          </div>
 
           <div>
             <p className="section-label">Category maximums</p>
@@ -1567,6 +1654,7 @@ export default function Settings() {
           <div className="card space-y-3">
             <p className="section-label">Export data</p>
             <p className="text-xs text-text-muted">Save all your health logs — scores, diet, workout, and sleep.</p>
+            <p className="text-xs text-text-muted leading-relaxed">The JSON backup is how to keep your data safe or move it to a new phone. Android's automatic cloud backup does not include this app's data, so nothing is copied to your Google account behind your back.</p>
             <button onClick={handleExport} disabled={exporting} className="btn-ghost w-full py-4 rounded-2xl">
               <Download size={15} />{exporting ? 'Exporting…' : 'Export as Excel (.xlsx)'}
             </button>
@@ -1577,6 +1665,7 @@ export default function Settings() {
           <div className="card space-y-3">
             <p className="section-label">Import data</p>
             <p className="text-xs text-text-muted leading-relaxed">Restore a JSON backup to transfer all data to this device. Existing entries for the same date will be overwritten.</p>
+            <p className="text-xs text-text-muted leading-relaxed">Backups do not contain your AI keys, so the file is safe to keep. Keys already on this phone are kept when you restore; enter them again on a new phone.</p>
             <button onClick={() => importFileRef.current?.click()} disabled={importing} className="btn-ghost w-full py-4 rounded-2xl">
               <Upload size={15} />{importing ? 'Importing…' : 'Import JSON backup'}
             </button>

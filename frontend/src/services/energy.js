@@ -90,13 +90,31 @@ export function isDayComplete(diet) {
 
 const minutesIntoDay = (now) => now.getHours() * 60 + now.getMinutes()
 
+// A day whose logged food is far below what could be a whole day is probably missing a
+// meal, and would drag the working maintenance down. The line does not depend on the
+// figure being corrected: it is half the resting rate, or under half the person's own
+// usual complete day, whichever is higher. See docs/real_data_insights_plan.md, Phase 1.
+export const PARTIAL_SHARE_OF_BMR = 0.5
+export const PARTIAL_SHARE_OF_USUAL = 0.5
+export const MIN_DAYS_FOR_USUAL = 7
+
+export function partialBelow(bmr, usualKcal = null) {
+  if (!Number.isFinite(bmr) || bmr <= 0) return null
+  const own = Number.isFinite(usualKcal) && usualKcal > 0 ? usualKcal * PARTIAL_SHARE_OF_USUAL : 0
+  return Math.max(bmr * PARTIAL_SHARE_OF_BMR, own)
+}
+
 // One day's net. Returns null when calorie targets are not set up.
-export function computeNet({ diet, workout, dietetics, date, now = new Date(), sick = false, useDevice = false, today }) {
+// `partialBelow` is the kcal under which a day with enough meals is called partly logged;
+// `confirmed` is the person saying that was everything they ate.
+export function computeNet({ diet, workout, dietetics, date, now = new Date(), sick = false, useDevice = false, today, partialBelow: below = null, confirmed = false }) {
   if (!dietetics) return null
   const open = date != null && date === today
   const fractionOfDay = open ? Math.max(minutesIntoDay(now), 1) / 1440 : 1
   const burn   = estimateBurn({ dietetics, workout, fractionOfDay, useDevice })
   const eaten  = calcNutritionTotals(diet).kcal
+  const complete = isDayComplete(diet)
+  const partial  = complete && !confirmed && below != null && eaten < below
   return {
     date,
     eaten,
@@ -107,8 +125,9 @@ export function computeNet({ diet, workout, dietetics, date, now = new Date(), s
     goal: dietetics.goal,
     open,
     sick,
+    partial,
     // Whether this day may be compared and averaged at all
-    counts: !sick && !open && isDayComplete(diet),
+    counts: !sick && !open && complete && !partial,
   }
 }
 
@@ -153,4 +172,20 @@ export function suggestAddOns(dietLogs, limit = 3) {
     }
   }
   return [...seen.values()].sort((a, b) => b.count - a.count || b.kcal - a.kcal).slice(0, limit)
+}
+
+// Foods the user already eats that carry real protein, most often eaten first, for someone
+// short of their protein target. Their own foods, not a shopping list. Junk food is left out.
+const MIN_PROTEIN_G = 8
+export function suggestProteinFoods(dietLogs, limit = 3) {
+  const seen = new Map()
+  for (const d of dietLogs) {
+    for (const i of d.meal_items || []) {
+      if (i.category === 'bad' || (i.proteinPerPortion || 0) < MIN_PROTEIN_G) continue
+      const row = seen.get(i.label) || { label: i.label, protein: Math.round(i.proteinPerPortion), kcal: Math.round(i.kcalPerPortion || 0), count: 0 }
+      row.count++
+      seen.set(i.label, row)
+    }
+  }
+  return [...seen.values()].sort((a, b) => b.count - a.count || b.protein - a.protein).slice(0, limit)
 }

@@ -9,7 +9,11 @@ import useStore from '../store/useStore'
 import BottomSheet from '../components/BottomSheet'
 import AddMealFlow from '../components/AddMealFlow'
 import { DayDetailPanel } from '../components/DayDetail'
-import { getDiet, getWorkout, getSleep, getWeightEntry, isSickDay, markSickDays, unmarkSickDays, getMissedDays, getLatestWeight, saveConfig, saveGoalEntry } from '../api/client'
+import { getDiet, getWorkout, getSleep, getWeightEntry, getDayKind, markSickDays, unmarkSickDays, getMissedDays, getLatestWeight, saveConfig, saveGoalEntry, getPersonal, getScoresRange } from '../api/client'
+import TodayPrompt from '../components/TodayPrompt'
+import { choosePrompt, loadPromptContext } from '../services/prompts'
+import { refreshPersonalTargets } from '../services/localStore'
+import { betterThanShare } from '../services/rhythms'
 import { BODY_GOALS, UNDERWEIGHT_BMI, planOn, goalHistory, fastingCounts, defaultPace, defaultFasting } from '../services/bodyGoal'
 import { computeBmi } from '../services/dietetics'
 import { describeDays } from '../services/sickDays'
@@ -190,8 +194,12 @@ export default function Today() {
   const [timerStart, setTimerStart]     = useState(getSleepTimerStart)
   const [stopping, setStopping]         = useState(false)
   const [drinksOpen, setDrinksOpen]     = useState(false)
-  const [sickToday, setSickToday]         = useState(false)
-  const [sickYesterday, setSickYesterday] = useState(false)
+  const [dayKind, setDayKind]             = useState(null)          // 'sick', 'rest' or null
+  const [sickYesterday, setSickYesterday] = useState(false)       // yesterday was a sick day (not a rest day)
+  const [personal, setPersonal]           = useState(null)
+  const [better, setBetter]               = useState(null)
+  const [prompt, setPrompt]               = useState(null)
+  const sickToday = dayKind !== null
   const [missed, setMissed]               = useState({ days: [], gapStart: null })
   const [answered, setAnswered]           = useState({ unwell: readKey(UNWELL_KEY), catchUp: readKey(CATCH_UP_KEY) })
 
@@ -204,11 +212,25 @@ export default function Today() {
   }
 
   const loadSick = async () => {
-    const [todaySick, yesterdaySick, gap] = await Promise.all([isSickDay(today), isSickDay(yesterday), getMissedDays()])
-    setSickToday(todaySick)
-    setSickYesterday(yesterdaySick)
+    const [todayKind, yesterdayKind, gap] = await Promise.all([getDayKind(today), getDayKind(yesterday), getMissedDays()])
+    setDayKind(todayKind)
+    setSickYesterday(yesterdayKind === 'sick')   // a rest day is a choice: it gets no "Still unwell?"
     setMissed(gap)
   }
+
+  // One question at a time, read after the first paint so Today is never waiting on it
+  const loadPrompt = async () => {
+    try {
+      const ctx = await loadPromptContext()
+      setPrompt(choosePrompt(ctx, today))
+    } catch (e) { console.warn('[Prompt]', e) }
+  }
+  const loadPersonal = async () => {
+    setPersonal(await getPersonal(today).catch(() => null))
+    const from = format(subDays(new Date(), 30), 'yyyy-MM-dd')
+    setScoresBack(await getScoresRange(from, yesterday).catch(() => []))
+  }
+  const [scoresBack, setScoresBack] = useState([])
 
   // Marking changes the score, the streak and the drinks goal, so all three reload
   const refreshAfterSickChange = async () => {
@@ -217,11 +239,19 @@ export default function Today() {
     planNudges().catch(() => {})
   }
 
+  // A question was answered: everything it may have changed is read again
+  const promptDone = async () => {
+    await refreshAll()
+    await Promise.all([loadLogs(), loadSick(), loadPersonal(), water.reload()])
+    setTimerStart(getSleepTimerStart())
+    await loadPrompt()
+  }
+
   // One tap, no form or dialog: someone who is ill will not fill anything in,
   // and a mistaken tap is one Undo away.
-  const markSick = async (dates, message) => {
+  const markSick = async (dates, message, kind = 'sick') => {
     try {
-      await markSickDays(dates)
+      await markSickDays(dates, kind)
       await refreshAfterSickChange()
       toast((t) => (
         <span className="flex items-center gap-3">
@@ -241,6 +271,8 @@ export default function Today() {
   const markToday = () => markSick([today], todayScore && !nothingYet
     ? "Today's score is set aside. What you logged is kept."
     : 'Marked as a sick day')
+
+  const markRest = () => markSick([today], 'Rest day. Today has no score, and your streak is safe.', 'rest')
 
   const feelingBetter = async () => {
     await unmarkSickDays([today])
@@ -270,6 +302,9 @@ export default function Today() {
     refreshAll()
     loadLogs().catch(console.error)
     loadSick().catch(console.error)
+    loadPersonal()
+    // Gives the stepping dinner target its start once enough dinners are logged
+    refreshPersonalTargets().catch(() => {}).finally(loadPrompt)
   }, [])
 
   // A drink, a night or a weight tapped on a home-screen widget was just written
@@ -279,6 +314,7 @@ export default function Today() {
       refreshAll()
       loadLogs().catch(console.error)
       water.reload().catch(console.error)
+      loadPrompt()   // a night the widget stopped and parked may be waiting for an answer
     }
     window.addEventListener(APPLIED_EVENT, reload)
     return () => window.removeEventListener(APPLIED_EVENT, reload)
@@ -310,8 +346,9 @@ export default function Today() {
   }, [mealsLogged, moveDone, sleepDone])
 
   const { next, penalties } = computeNextAction({
-    diet: logs.diet, workout: logs.workout, sleep: logs.sleep, weights, sleepTimerRunning: !!timerStart,
+    diet: logs.diet, workout: logs.workout, sleep: logs.sleep, weights, sleepTimerRunning: !!timerStart, personal,
   })
+  const betterThan = nothingYet ? null : betterThanShare(score, scoresBack, today)
   const NextIcon = next ? (ACTION_ICONS[next.icon] || ChevronRight) : Check
 
   const openAddMeal = (category = null) => { setMealCategory(category); setAddMealOpen(true) }
@@ -359,7 +396,10 @@ export default function Today() {
           <p className="text-sm text-text-muted">
             {format(new Date(), 'EEEE, MMM d')}
             {!sickToday && (
-              <> · <button onClick={markToday} className="font-medium text-text-secondary underline underline-offset-2 active:opacity-70">Not feeling well?</button></>
+              <> · <button onClick={markToday} className="font-medium text-text-secondary underline underline-offset-2 active:opacity-70">Not feeling well?</button>
+              {config?.rest_day_offer === 'yes' && (
+                <> · <button onClick={markRest} className="font-medium text-text-secondary underline underline-offset-2 active:opacity-70">Rest day</button></>
+              )}</>
             )}
           </p>
           <h1 className="t-title mt-0.5">{playerName ? `Hi, ${playerName}` : 'Today'}</h1>
@@ -380,12 +420,12 @@ export default function Today() {
             <span className="w-14 h-14 rounded-full bg-surface-elevated inline-flex items-center justify-center mb-3">
               <Thermometer size={24} className="text-text-secondary" />
             </span>
-            <h2 className="t-title">Sick day</h2>
+            <h2 className="t-title">{dayKind === 'rest' ? 'Rest day' : 'Sick day'}</h2>
             <p className="text-base text-text-secondary mt-1 max-w-[18rem] mx-auto">
-              Rest up. Nothing to log today{streak > 0 ? `, and your ${streak}-day streak is safe` : ''}.
+              {dayKind === 'rest' ? 'A planned day off' : 'Rest up'}. Nothing to log today{streak > 0 ? `, and your ${streak}-day streak is safe` : ''}.
             </p>
             <button onClick={feelingBetter} className="text-sm font-semibold text-brand-light py-2 mt-1 active:opacity-70">
-              I'm feeling better
+              {dayKind === 'rest' ? 'Back on today' : "I'm feeling better"}
             </button>
           </section>
         ) : (
@@ -401,6 +441,9 @@ export default function Today() {
               {grade.letter} · {grade.label}
             </span>
           </div>
+          {betterThan != null && betterThan >= 50 && (
+            <p className="text-sm text-text-secondary mt-1 text-right">Better than {betterThan}% of your last 30 days</p>
+          )}
 
           {nothingYet ? (
             <p className="text-sm text-text-secondary mt-4">
@@ -439,6 +482,8 @@ export default function Today() {
             onNo={answerCatchUp} />
         ) : askGoal ? (
           <GoalAskCard suggested={suggestedGoal(config)} onPick={pickGoal} onLater={closeGoalAsk} />
+        ) : prompt ? (
+          <TodayPrompt prompt={prompt} today={today} onDone={promptDone} />
         ) : (
 <section className="card p-0 overflow-hidden">
           {next ? (

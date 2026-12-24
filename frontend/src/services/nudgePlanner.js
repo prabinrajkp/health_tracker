@@ -9,7 +9,7 @@ import { format, subDays } from 'date-fns'
 import db from './db'
 import { buildFacts } from './nudgeFacts'
 import { planSlots, CHANNELS } from './nudgeEngine'
-import { computeRest, responseOf, shouldTurnOff, isHoldoutDay } from './nudgeLearning'
+import { computeRest, responseOf, shouldTurnOff, isHoldoutDay, needsReclassify, RULE_VERSION } from './nudgeLearning'
 import {
   buildPayload, buildPrompt, parseReply, shouldCallAi, copyKey, allowedNumbers,
   NUDGE_SCHEMA, BLOCKED, LINK_PATTERN, NUMBER_WORD_PATTERN, MAX_TITLE, MAX_BODY,
@@ -71,7 +71,7 @@ async function settle(now) {
   const nowMs = now.getTime()
   await db.nudge_log.where('at').below(nowMs - KEEP_DAYS * 86400000).delete().catch(() => {})
   const rows = await db.nudge_log.toArray()
-  const unanswered = rows.filter(r => (r.status === 'pending' && r.at <= nowMs) || (r.status === 'sent' && !r.response))
+  const unanswered = rows.filter(r => (r.status === 'pending' && r.at <= nowMs) || (r.status === 'sent' && !r.response) || needsReclassify(r))
   if (unanswered.length) {
     const since = format(subDays(now, 10), 'yyyy-MM-dd')
     const [diets, workouts, sleeps] = await Promise.all(['diet_logs', 'workout_logs', 'sleep_logs'].map(t =>
@@ -79,9 +79,12 @@ async function settle(now) {
     const by = (list) => Object.fromEntries(list.map(r => [r.date, r]))
     const logs = { diets: by(diets), workouts: by(workouts), sleeps: by(sleeps) }
     for (const r of unanswered) {
+      const old = needsReclassify(r)
       r.status = 'sent'
-      r.response = responseOf(r, logs, now)
-      await db.nudge_log.update(r.id, { status: 'sent', response: r.response })
+      // An older row cannot be checked against logs we no longer hold: it is "seen", not guessed
+      r.response = old && r.date < since ? 'seen' : responseOf(r, logs, now)
+      if (old) r.rule_v = RULE_VERSION
+      await db.nudge_log.update(r.id, { status: 'sent', response: r.response, ...(old ? { rule_v: RULE_VERSION } : {}) })
     }
   }
   return rows

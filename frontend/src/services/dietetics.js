@@ -6,6 +6,7 @@
  */
 
 import { GAIN_PACES, ADULT_AGE, planOn, healthyRange } from './bodyGoal'
+import { basisOn } from './energyBasis'
 
 // Keys match the ids Onboarding already stores, so onboarding_activity prefills cleanly.
 export const ACTIVITY_PAC = {
@@ -34,6 +35,22 @@ const PROTEIN_G_PER_KG = {
   muscle:  { min: 1.6,  max: 2.0 },
 }
 
+// At a high body weight, protein per kilo of actual weight overshoots what the body uses.
+// ESPEN works from an adjusted weight (the weight at BMI 25 plus a quarter of the excess)
+// at 1.0 to 1.5 g/kg, and 1.2 to 1.5 for weight loss. See docs/real_data_insights_plan.md, Phase 2.
+export const ADJUSTED_WEIGHT_BMI = 30
+const PROTEIN_G_PER_ADJUSTED_KG = {
+  default: { min: 1.0, max: 1.3 },
+  lose:    { min: 1.2, max: 1.5 },
+  muscle:  { min: 1.3, max: 1.6 },
+}
+
+export function adjustedWeight(heightCm, weightKg) {
+  const m = heightCm / 100
+  const ideal = 25 * m * m
+  return weightKg > ideal ? ideal + 0.25 * (weightKg - ideal) : weightKg
+}
+
 export function computeBmi(heightCm, weightKg) {
   if (!heightCm || !weightKg) return null
   const m = heightCm / 100
@@ -47,11 +64,19 @@ export function idealWeight(heightCm) {
   return Math.round(22 * m * m * 10) / 10
 }
 
-export function computeBmr(age, gender, heightCm, weightKg) {
+// Revised Harris-Benedict by default, so every existing figure is unchanged. Mifflin-St Jeor
+// (1990) runs about 10% lower for a heavier adult and was the most accurate equation in
+// a review of obese and non-obese adults (Frankenfield 2005).
+export function computeBmr(age, gender, heightCm, weightKg, formula = 'harris') {
   if (!age || !heightCm || !weightKg) return null
-  const bmr = isMale(gender)
-    ? 66.5 + 13.75 * weightKg + 5.003 * heightCm - 6.755 * age
-    : 655.1 + 9.563 * weightKg + 1.850 * heightCm - 4.676 * age
+  let bmr
+  if (formula === 'mifflin') {
+    bmr = 10 * weightKg + 6.25 * heightCm - 5 * age + (isMale(gender) ? 5 : -161)
+  } else {
+    bmr = isMale(gender)
+      ? 66.5 + 13.75 * weightKg + 5.003 * heightCm - 6.755 * age
+      : 655.1 + 9.563 * weightKg + 1.850 * heightCm - 4.676 * age
+  }
   return Math.round(bmr)
 }
 
@@ -75,8 +100,8 @@ export function goalKcal(plan) {
  * follows it. Without one (`auto`) it follows BMI: deficit defaults to 500 kcal
  * (py_abacus) and the rate-of-loss picker overrides it.
  */
-export function getCalorieDetails({ age, gender, heightCm, weightKg, pac, deficitKcal = DEFAULT_DEFICIT, plan = null }) {
-  const bmr = computeBmr(age, gender, heightCm, weightKg)
+export function getCalorieDetails({ age, gender, heightCm, weightKg, pac, deficitKcal = DEFAULT_DEFICIT, plan = null, formula = 'harris' }) {
+  const bmr = computeBmr(age, gender, heightCm, weightKg, formula)
   if (bmr === null || !pac) return null
 
   const bmi = computeBmi(heightCm, weightKg)
@@ -91,15 +116,15 @@ export function getCalorieDetails({ age, gender, heightCm, weightKg, pac, defici
   const floor = isMale(gender) ? 1500 : 1200
   if (ncc <= floor) ncc = floor
 
-  return { pac, bmr, bmi, ccc: Math.round(ccc), ncc: Math.round(ncc) }
+  return { pac, bmr, bmi, formula, ccc: Math.round(ccc), ncc: Math.round(ncc) }
 }
 
 /**
  * Full target set for display. Returns null when body metrics are incomplete —
  * callers treat null as "targets unavailable" and skip anything that depends on them.
  */
-export function computeDietetics({ age, gender, heightCm, weightKg, pac, deficitKcal = DEFAULT_DEFICIT, plan = null }) {
-  const details = getCalorieDetails({ age, gender, heightCm, weightKg, pac, deficitKcal, plan })
+export function computeDietetics({ age, gender, heightCm, weightKg, pac, deficitKcal = DEFAULT_DEFICIT, plan = null, formula = 'harris' }) {
+  const details = getCalorieDetails({ age, gender, heightCm, weightKg, pac, deficitKcal, plan, formula })
   if (!details) return null
 
   const { bmr, bmi, ccc, ncc } = details
@@ -114,8 +139,14 @@ export function computeDietetics({ age, gender, heightCm, weightKg, pac, deficit
   let carbs    = range(0.50, 0.60, 4)
   const fat    = range(0.20, 0.30, 9)
   if (plan) {
-    const g = plan.muscle ? PROTEIN_G_PER_KG.muscle : plan.goal === 'lose' ? PROTEIN_G_PER_KG.lose : PROTEIN_G_PER_KG.default
-    proteins = { min: Math.round(g.min * weightKg), max: Math.round(g.max * weightKg) }
+    const adjusted = bmi != null && bmi >= ADJUSTED_WEIGHT_BMI
+    const table = adjusted ? PROTEIN_G_PER_ADJUSTED_KG : PROTEIN_G_PER_KG
+    // Someone losing weight follows the loss range, even while building muscle, when it is adjusted
+    const g = adjusted
+      ? (plan.goal === 'lose' ? table.lose : plan.muscle ? table.muscle : table.default)
+      : (plan.muscle ? table.muscle : plan.goal === 'lose' ? table.lose : table.default)
+    const basisKg = adjusted ? adjustedWeight(heightCm, weightKg) : weightKg
+    proteins = { min: Math.round(g.min * basisKg), max: Math.round(g.max * basisKg) }
     carbs = {
       min: Math.max(0, Math.round((ncc - proteins.max * 4 - fat.max * 9) / 4)),
       max: Math.max(0, Math.round((ncc - proteins.min * 4 - fat.min * 9) / 4)),
@@ -129,8 +160,10 @@ export function computeDietetics({ age, gender, heightCm, weightKg, pac, deficit
     bmi,
     bmr,
     pac,
+    formula,
     heightCm,
     weightKg,
+    proteinBasisKg: plan && bmi != null && bmi >= ADJUSTED_WEIGHT_BMI ? Math.round(adjustedWeight(heightCm, weightKg)) : weightKg,
     maintenance:    ccc,
     energy:         ncc,
     netGoal:        ncc - ccc,      // what the day's net should come to
@@ -163,12 +196,15 @@ export function dieteticsFromConfig(config, weightKg, date) {
   if (!heightCm || !age || !gender) return null
   if (age < ADULT_AGE) return null   // the formula and BMI cut-offs are for adults
 
-  const pac  = ACTIVITY_PAC[config.activity_level] ?? ACTIVITY_PAC.lightly_active
+  // A dated change of formula or activity level wins from its date; before it, the original rules
+  const basis = basisOn(config, date)
+  const pac  = ACTIVITY_PAC[basis?.activity ?? config.activity_level] ?? ACTIVITY_PAC.lightly_active
   const rate = LOSS_RATES.find(r => r.id === config.loss_rate)
   return computeDietetics({
     age, gender, heightCm, weightKg, pac,
     deficitKcal: rate ? rate.deficit : DEFAULT_DEFICIT,
     plan: planOn(config, date),
+    formula: basis?.formula || 'harris',
   })
 }
 

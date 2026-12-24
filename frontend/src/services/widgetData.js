@@ -11,6 +11,7 @@ import { weightsFromConfig, categoryMaxes, gradeFor } from './scoreMeta'
 import { scoreTone, getThemePreference } from './theme'
 import { planOn, fastingCounts, weightDirection, targetProgress, weightTone } from './bodyGoal'
 import { computeNextAction } from './nextAction'
+import { personalOn, WINDOW_LOOKBACK } from './personalTargets'
 import { computeWeeklySummary, getWeekBounds } from './weeklyInsights'
 import { dieteticsFromConfig, isMinor, targetText } from './dietetics'
 import { calcNutritionTotals } from './scoring'
@@ -56,11 +57,11 @@ function stepOf(next) {
 
 // The next step for each half hour left today, so "Log lunch" does not linger into
 // the evening while the app stays closed. The widget picks by the clock.
-export function nextSteps({ diet, workout, sleep, weights, timerRunning = false }, now = new Date()) {
+export function nextSteps({ diet, workout, sleep, weights, timerRunning = false, personal = null }, now = new Date()) {
   const out = []
   const end = ymd(now)
   for (let t = new Date(now); ymd(t) === end; ) {
-    const step = stepOf(computeNextAction({ diet, workout, sleep, weights, now: t, sleepTimerRunning: timerRunning }).next)
+    const step = stepOf(computeNextAction({ diet, workout, sleep, weights, now: t, sleepTimerRunning: timerRunning, personal }).next)
     const prev = out[out.length - 1]
     if (!prev || prev.label !== step.label || prev.sub !== step.sub) out.push({ from: hhmm(t), ...step })
     const n = new Date(t)
@@ -88,7 +89,7 @@ function scoreSection({ score, diet, weights, plan }) {
   }
 }
 
-function weekSection({ now, today, scores, diets, workouts, sleeps, sick, weights, plan }) {
+function weekSection({ now, today, scores, diets, workouts, sleeps, sick, rest = new Set(), weights, plan }) {
   const { start, end } = getWeekBounds(now)
   const { start: ps, end: pe } = getWeekBounds(subDays(parseISO(start), 1))
   const within = (rows, a, b) => (rows || []).filter(r => r.date >= a && r.date <= b)
@@ -104,7 +105,7 @@ function weekSection({ now, today, scores, diets, workouts, sleeps, sick, weight
     const date = ymd(addDays(parseISO(start), i))
     const row = byDate[date]
     const state = sick.has(date) ? 'sick' : date > today ? 'future' : row ? 'score' : 'empty'
-    return { date, letter: 'MTWTFSS'[i], state, tone: state === 'score' ? scoreTone(row.total_score) : null }
+    return { date, letter: 'MTWTFSS'[i], state, rest: state === 'sick' && rest.has(date), tone: state === 'score' ? scoreTone(row.total_score) : null }
   })
   return {
     start, days,
@@ -135,14 +136,14 @@ function caloriesSection({ config, diet, workout, sick, latestKg, today, now }) 
   }
 }
 
-function goalsSection({ quests, prestige, streak, sick }) {
+function goalsSection({ quests, prestige, streak, sick, rest = false }) {
   const daily = quests?.daily || []
   const xpShare = prestige?.nextLevelXP ? prestige.currentXP / prestige.nextLevelXP : 0
   return {
     level: prestige?.level ?? null,
     xpShare: Math.max(0, Math.min(1, xpShare)),
     xpText: prestige ? `${prestige.currentXP} of ${prestige.nextLevelXP} XP` : '',
-    streak, sick,
+    streak, sick, rest,
     done: daily.filter(q => q.complete).length,
     total: daily.length,
     // Unfinished first: a glance should show what is left
@@ -181,8 +182,12 @@ export function buildWidgetData(raw, now = new Date()) {
   const today   = ymd(now)
   const weights = weightsFromConfig(config)
   const plan    = planOn(config, today)
+  // A planned rest day is set aside like a sick day, but it is a choice: food still counts and the drinks goal stays
   const sick    = new Set(raw.sick || [])
+  const rest    = new Set(raw.rest || [])
   const sickToday = sick.has(today)
+  const restToday = sickToday && rest.has(today)
+  const illToday  = sickToday && !restToday
   const { diet = null, workout = null, sleep = null } = raw
   const timerRunning = !!raw.timerStart
   const weight = weightSection({ weights: raw.weights, config, plan, today, now })
@@ -193,19 +198,20 @@ export function buildWidgetData(raw, now = new Date()) {
     v: DATA_VERSION, date: today, at: now.getTime(),
     theme: raw.theme || 'system',
     sick: sickToday,
+    rest: restToday,
     applied: raw.applied || [],
     streak: raw.streak || 0,
     score: sickToday ? null : scoreSection({ score: raw.score, diet, weights, plan }),
     // The second list is for a timer started or stopped on the widget: the app's
     // own sleep steps no longer apply until it hears about it
-    next: sickToday ? [] : nextSteps({ diet, workout, sleep, weights, timerRunning }, now),
-    nextNoSleep: sickToday || timerRunning ? [] : nextSteps({ diet, workout, sleep, weights, timerRunning: true }, now),
-    week: weekSection({ now, today, scores: raw.scores, diets: raw.diets, workouts: raw.workouts, sleeps: raw.sleeps, sick, weights, plan }),
-    calories: caloriesSection({ config, diet, workout, sick: sickToday, latestKg: weight.latest, today, now }),
-    goals: goalsSection({ quests: raw.quests, prestige: raw.prestige, streak: raw.streak || 0, sick: sickToday }),
+    next: sickToday ? [] : nextSteps({ diet, workout, sleep, weights, timerRunning, personal: raw.personal || null }, now),
+    nextNoSleep: sickToday || timerRunning ? [] : nextSteps({ diet, workout, sleep, weights, timerRunning: true, personal: raw.personal || null }, now),
+    week: weekSection({ now, today, scores: raw.scores, diets: raw.diets, workouts: raw.workouts, sleeps: raw.sleeps, sick, rest, weights, plan }),
+    calories: caloriesSection({ config, diet, workout, sick: illToday, latestKg: weight.latest, today, now }),
+    goals: goalsSection({ quests: raw.quests, prestige: raw.prestige, streak: raw.streak || 0, sick: sickToday, rest: restToday }),
     drinks: {
       ml: totals.totalMl,
-      goalMl: sickToday ? 0 : (raw.waterGoalMl || 0),
+      goalMl: illToday ? 0 : (raw.waterGoalMl || 0),
       glassMl: glassSize(config),
       entries: (raw.waterEntries || []).slice(-UNDO_ENTRIES).map(e => ({ id: e.id, ml: e.ml })),
     },
@@ -242,13 +248,19 @@ export async function collectWidgetData(now = new Date(), applied = []) {
   ])
   const config = {}
   configRows.forEach(r => { config[r.key] = r.value })
+  // The person's own sleep window and dinner target, so the next step on the widget names the same times as the app
+  const windowSleeps = config.personal_targets
+    ? await db.sleep_logs.where('date').between(ymd(subDays(now, WINDOW_LOOKBACK)), today, true, false).toArray().catch(() => [])
+    : []
+  const personal = personalOn(config, today, windowSleeps)
   const on = (rows) => rows.find(r => r.date === today) || null
   const soon = pending.filter(r => r.at > now.getTime() && r.at < now.getTime() + NOTIFY_AHEAD_MS)
   return buildWidgetData({
-    config, theme: getThemePreference(),
+    config, theme: getThemePreference(), personal,
     score: on(scores), streak: streak.streak,
     diet: on(diets), workout: on(workouts), sleep: on(sleeps),
     sick: sickRows.map(r => r.date),
+    rest: sickRows.filter(r => r.kind === 'rest').map(r => r.date),
     scores, diets, workouts, sleeps, quests, prestige,
     waterEntries: waterDay?.entries || [], waterGoalMl: waterGoal?.targetMl || 0,
     timerStart: getSleepTimerStart(),

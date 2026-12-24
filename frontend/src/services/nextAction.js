@@ -1,6 +1,8 @@
 import { calcWorkoutScore } from './scoring'
 import { DEFAULT_WEIGHTS } from './db'
 import { stepTargets } from './scoreMeta'
+import { isLateForDinner, isLateForPerson } from './personalTargets'
+import { fmtClock } from './nudgeTime'
 
 // Decides the single thing Today tells the user to do next, plus any penalties
 // already applied. Pure: pass `now` in so it can be tested at any hour.
@@ -15,14 +17,16 @@ function hasMeal(diet, type) {
   return !!(diet?.meal_items || []).some(i => i.mealType === type)
 }
 
-export function activePenalties({ diet, sleep, weights = DEFAULT_WEIGHTS }) {
+// `personal` (personalTargets.js) moves the late-dinner and late-night lines to the person's own rhythm
+export function activePenalties({ diet, sleep, weights = DEFAULT_WEIGHTS, personal = null }) {
   const p = weights.penalties || {}
   const out = []
   const dinnerTime = diet?.meal_times?.dinner || diet?.dinner_time
-  if (dinnerTime && Number(dinnerTime.split(':')[0]) >= 21 && p.dinner_after_9pm) {
+  if (dinnerTime && Number(dinnerTime.split(':')[0]) >= 21 && p.dinner_after_9pm && isLateForDinner(dinnerTime, personal)) {
     out.push({ section: 'diet', label: 'Dinner after 9 PM', amount: Math.abs(p.dinner_after_9pm) })
   }
-  if (sleep?.sleep_time && Number(sleep.sleep_time.split(':')[0]) <= 5 && p.sleep_after_midnight) {
+  if (sleep?.sleep_time && Number(sleep.sleep_time.split(':')[0]) <= 5 && p.sleep_after_midnight
+      && (!personal?.window || isLateForPerson(sleep.sleep_time, personal.window))) {
     out.push({ section: 'sleep', label: 'Sleep after midnight', amount: Math.abs(p.sleep_after_midnight) })
   }
   return out
@@ -43,7 +47,7 @@ function stepAction(workout, weights) {
   }
 }
 
-export function computeNextAction({ diet, workout, sleep, weights = DEFAULT_WEIGHTS, now = new Date(), sleepTimerRunning = false }) {
+export function computeNextAction({ diet, workout, sleep, weights = DEFAULT_WEIGHTS, now = new Date(), sleepTimerRunning = false, personal = null }) {
   const mins = now.getHours() * 60 + now.getMinutes()
   const w = weights.workout || {}
   const candidates = []
@@ -64,7 +68,7 @@ export function computeNextAction({ diet, workout, sleep, weights = DEFAULT_WEIG
     candidates.push({
       key: mealWindow, icon: 'meal',
       label: `Log ${mealWindow}`,
-      note: mealWindow === 'dinner' ? 'Before 9 PM avoids the late-dinner penalty' : null,
+      note: mealWindow === 'dinner' ? `Before ${fmtClock(personal?.dinnerLimitMin ?? 21 * 60)} avoids the late-dinner penalty` : null,
       impact: null, urgent: true,
       target: { type: 'meal', category: mealWindow },
     })
@@ -102,7 +106,7 @@ export function computeNextAction({ diet, workout, sleep, weights = DEFAULT_WEIG
   if (!sleepTimerRunning && !sleep?.sleep_time && mins >= 22 * 60) {
     candidates.push({
       key: 'sleep_timer', icon: 'sleep', label: 'Start your sleep timer',
-      note: 'Before 11:30 PM earns full bedtime points', impact: null, urgent: true,
+      note: personal?.window ? `Within 45 minutes of ${fmtClock(personal.window.bedMin)} earns full bedtime points` : 'Before 11:30 PM earns full bedtime points', impact: null, urgent: true,
       target: { type: 'log', tab: 'sleep' },
     })
   }
@@ -112,6 +116,6 @@ export function computeNextAction({ diet, workout, sleep, weights = DEFAULT_WEIG
 
   return {
     next: candidates[0] || null,
-    penalties: activePenalties({ diet, sleep, weights }),
+    penalties: activePenalties({ diet, sleep, weights, personal }),
   }
 }

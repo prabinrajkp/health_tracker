@@ -87,7 +87,9 @@ export const getRecentDietLogs  = (days)  => local.getRecentDietLogs(days)
 export const getRecentWorkouts  = (days)  => local.getRecentWorkouts(days)
 
 export const isSickDay      = (date)  => local.isSickDay(date)
-export const markSickDays   = (dates) => local.markSickDays(dates)
+export const markSickDays   = (dates, kind) => local.markSickDays(dates, kind)
+export const getDayKind     = (date)  => local.getDayKind(date)
+export const getPersonal    = (date)  => local.getPersonal(date)
 export const unmarkSickDays = (dates) => local.unmarkSickDays(dates)
 export const getMissedDays  = ()      => local.getMissedDays()
 

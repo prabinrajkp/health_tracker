@@ -3,6 +3,8 @@ import { Dumbbell, Activity, Moon, CalendarCheck, Zap, Footprints, Pizza, BedDou
 import { format } from 'date-fns'
 import { saveConfig } from '../api/client'
 import { BODY_GOALS, defaultPace, defaultFasting } from '../services/bodyGoal'
+import { startingBasis } from '../services/energyBasis'
+import { enableTargets } from '../services/personalTargets'
 import toast from 'react-hot-toast'
 
 // ── Static data ────────────────────────────────────────────────────────────────
@@ -226,6 +228,9 @@ export default function Onboarding({ onComplete }) {
           pace: defaultPace(bodyGoal, { muscle }), muscle, fasting: defaultFasting(bodyGoal),
         }]) }),
         saveConfig({ key: 'onboarding_complete', value: 'true' }),
+        // A new person starts on the better-tested formula and on scoring against their own rhythm
+        saveConfig({ key: 'energy_basis_history', value: startingBasis(activityLevel || 'lightly_active') }),
+        saveConfig({ key: 'personal_targets',     value: enableTargets([], format(new Date(), 'yyyy-MM-dd')) }),
         saveConfig({ key: 'score_weights',        value: JSON.stringify(weights) }),
         saveConfig({ key: 'onboarding_goals',     value: JSON.stringify(goals) }),
         saveConfig({ key: 'onboarding_activity',  value: activityLevel || 'lightly_active' }),
