@@ -6,6 +6,8 @@
 import { addDays, format, startOfDay } from 'date-fns'
 import { fmtClock } from './nudgeTime'
 import { IF_THEN_OPTIONS } from './ifThen'
+import { habitReminder, roleOn, KINDS as EXPERIMENT_KINDS } from './experiments'
+import { fixedBedTo } from './scoringRules'
 
 // Bedtime and dinner are promises the mode makes, so they sit outside the nudge budget
 export const ANCHORS = new Set(['bedtime', 'dinner'])
@@ -22,6 +24,11 @@ const RECENT_PENALTY = 5   // per send of the same nudge in the last 3 days
 const WRAP_WEEK_DOW  = 0   // Sunday
 
 export const CHANNELS = { reminders: 'hq_reminders', nudges: 'hq_nudges', summaries: 'hq_summaries' }
+
+// The date a booking `day` days ahead falls on, and whether it is a dinner-experiment habit day.
+// On such a day the usual dinner reminder would only get in the way: it can fire after the cutoff.
+const dayStrOf = (f, day) => format(addDays(startOfDay(f.now), day), 'yyyy-MM-dd')
+const habitDinnerDay = (f, day) => f.experiment?.key === 'early_dinner' && roleOn(f.experiment, dayStrOf(f, day)) === 'habit'
 
 const pct = (value, of) => (of > 0 ? value / of : 0)
 const signed = (n) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(n)}`
@@ -49,7 +56,7 @@ function tipFor(section, f) {
     return f.plan?.goal === 'gain' ? 'An earlier dinner and a good snack earlier in the day would help.' : 'An earlier dinner would help.'
   }
   if (section === 'workout') return 'A 20-minute walk would help.'
-  return 'Starting the sleep timer before 11:30 would help.'
+  return f.personalBed ? 'Starting the sleep timer near your usual bedtime would help.' : `Starting the sleep timer before ${fixedBedTo()} would help.`
 }
 
 // ── Anchors ──────────────────────────────────────────────────────────────────
@@ -59,13 +66,15 @@ function anchorsFor(f, day) {
   const skipBed = day === 0 && f.timerRunning
   if (!skipBed) {
     out.push({
-      trigger: 'bedtime', pref: f.times.bed, channel: CHANNELS.reminders, route: '/', fixed: true,
+      trigger: 'bedtime', pref: f.times.bedReminder ?? f.times.bed, channel: CHANNELS.reminders, route: '/', fixed: true,
       title: 'Time to wind down',
       body: 'Start your sleep timer when you get into bed.',
-      why: `It is your bedtime, ${fmtClock(f.times.bed)}, and no sleep timer was running`,
+      why: f.times.follows?.bed
+        ? `It is half an hour before your usual bedtime, ${fmtClock(f.times.bed)}, and no sleep timer was running`
+        : `It is your bedtime, ${fmtClock(f.times.bed)}, and no sleep timer was running`,
     })
   }
-  if (f.mode !== 'quiet' && !(day === 0 && f.logged.dinner)) {
+  if (f.mode !== 'quiet' && !(day === 0 && f.logged.dinner) && !habitDinnerDay(f, day)) {
     out.push({
       trigger: 'dinner', pref: f.times.dinner, channel: CHANNELS.reminders, route: '/?meal=dinner', fixed: true,
       title: 'Dinner time',
@@ -92,7 +101,7 @@ function nudgesFor(f, day, ctx) {
   // Decision moment: before their usual late dinner, not at a fixed hour. With a
   // dinner reminder on, that reminder says this instead (see anchorsFor).
   const dinnerAnchor = f.anchorsOn && f.mode !== 'quiet'
-  if (!dinnerAnchor && !(today && logged.dinner) && f.penaltyDinner && usual.dinner >= lateEaterFrom(f)) {
+  if (!dinnerAnchor && !(today && logged.dinner) && f.penaltyDinner && usual.dinner >= lateEaterFrom(f) && !habitDinnerDay(f, day)) {
     const pref = Math.min(usual.dinner - 30, lateEaterFrom(f))
     add({
       trigger: 'dinner_window', pref, window: [pref - 30, pref + 30], stake: f.penaltyDinner + 3, route: '/?meal=dinner',
@@ -129,7 +138,9 @@ function nudgesFor(f, day, ctx) {
   }
 
   // Your own evidence. A pattern already shown rests for 14 days
-  const pattern = f.patterns.find(p => !ctx.rest.restedEvidence.has(p.id))
+  // While an experiment tests a link, the app does not argue that link's case at the same time
+  const testing = f.experiment ? EXPERIMENT_KINDS[f.experiment.key]?.patternId : null
+  const pattern = f.patterns.find(p => !ctx.rest.restedEvidence.has(p.id) && p.id !== testing)
   if (pattern && !(today && pattern.id === 'dinner_sleep' && logged.dinner) && !(today && pattern.id === 'breakfast_diet' && logged.breakfast)) {
     add({
       trigger: 'evidence', detail: pattern.id, pref: pattern.pref, window: windowFor(pattern.pref, 60, 90), stake: 4, route: pattern.route,
@@ -137,8 +148,22 @@ function nudgesFor(f, day, ctx) {
     })
   }
 
+  // A habit day in a running experiment, on that day only. Nudges are booked ahead, so the day
+  // is looked up from the coin and not from today's facts. Plain words, never reworded by the AI.
+  const habit = habitReminder(f.experiment, dayStrOf(f, day), usual.dinner)
+  const habitDone = today && f.experiment && (
+    (f.experiment.key === 'early_dinner' && logged.dinner) || (f.experiment.key === 'dinner_walk' && logged.walk) ||
+    (f.experiment.key === 'early_night' && f.timerRunning))
+  if (habit && !habitDone) {
+    add({
+      trigger: 'if_then', detail: 'experiment', pref: habit.pref, window: windowFor(habit.pref, 30, 60), stake: 100, ai: false, route: habit.route,
+      title: 'Habit day', body: `${habit.text}.`,
+      why: 'Today is a habit day in your experiment',
+    })
+  }
+
   // The plan they picked for the week, quoted back at the moment it applies
-  if (f.ifThen) {
+  if (f.ifThen && !habit) {
     const meta = IF_THEN_OPTIONS[f.ifThen.cost]
     add({
       trigger: 'if_then', pref: meta.pref, window: windowFor(meta.pref, 30, 60), stake: 6, route: meta.route,
@@ -320,7 +345,8 @@ const slotOf = (c, at, day) => ({
 function rank(candidates, ctx, nowMs) {
   const threeDays = 3 * 86400000
   const recent = ctx.recent || []
-  const score = (c) => c.stake - RECENT_PENALTY * recent.filter(r => r.trigger === c.trigger && nowMs - r.at < threeDays).length
+  // A habit-day reminder is the experiment's own message: it neither fades with repeats nor loses a day to another nudge
+  const score = (c) => c.stake - (c.detail === 'experiment' ? 0 : RECENT_PENALTY * recent.filter(r => r.trigger === c.trigger && nowMs - r.at < threeDays).length)
   const lastSent = (c) => Math.max(0, ...recent.filter(r => r.trigger === c.trigger).map(r => r.at))
   return [...candidates].sort((a, b) => score(b) - score(a) || lastSent(a) - lastSent(b))
 }
@@ -417,7 +443,14 @@ export function planSlots(f, ctx = {}) {
         const throttledToday = rest.throttled && addDays(startOfDay(f.now), day).getDate() % 2 === 1
         let cap = NUDGE_CAP[f.mode] - sentNudges - (f.mode !== 'coach' ? wraps.length : 0)
         if (throttledToday) cap = 0
-        const candidates = rank(nudgesFor(f, day, context).filter(c => !blocked(c.trigger)), context, nowMs)
+        const ranked = rank(nudgesFor(f, day, context).filter(c => c.detail === 'experiment' ? !rest.off.has(c.trigger) : !blocked(c.trigger)), context, nowMs)
+        // The habit-day reminder is placed first and outside the day's budget (it also uses one slot of it)
+        const experiment = ranked.find(c => c.detail === 'experiment')
+        if (experiment && f.mode !== 'quiet') {      // quiet mode promises nothing beyond its reminders
+          const at = place(experiment, f, day, taken, nowMs)
+          if (at) { daySlots.push(slotOf(experiment, at, day)); taken.push(at.getTime()); cap-- }
+        }
+        const candidates = ranked.filter(c => c !== experiment)
         for (const c of candidates) {
           if (cap <= 0) break
           const at = place(c, f, day, taken, nowMs)

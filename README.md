@@ -81,7 +81,7 @@ The Android back button closes whatever is on top first (a sheet, a pop-up, a st
 ### Today
 - Score, grade (S/A/B/C/D/F) and the four category bars: Diet · Fasting · Workout · Sleep
 - One **Next** card: the most useful thing left to do today. Tapping it opens the place to do it
-- Any penalty already applied (late dinner, sleep after midnight) shown under it
+- Any penalty already applied (late dinner, a very late night) shown under it, and, while an experiment runs, one row saying whether today is a habit day or a normal day
 - A drinks card with a glass that fills: one tap adds a glass of water, and tapping the card opens the full drinks sheet
 - A sleep timer button: start it at bedtime, stop it when you wake
 - Four log buttons with done-state: Meal · Move · Sleep · Weight
@@ -99,6 +99,7 @@ The Android back button closes whatever is on top first (a sheet, a pop-up, a st
 - **Week:** average score, average net calories with a bar for each complete day, one **What to fix**, and a **Why** card with wins and costs
 - **Month:** colour-coded calendar first; tap a day for full detail and share it as a PNG; average net calories; **Expected vs actual**, which compares your logs with your weight trend after about 3 weeks and offers a corrected maintenance figure; month insights behind one expander
 - **Trends:** line or stacked score chart, Meal Insights, and all-time stats
+- **Patterns:** your usual bedtime, wake time and dinner, the shape of your week, your weight forecast and how things are going, all worked out on the phone. It also offers **experiments**: four weeks of coin-flip days that test one habit (an earlier dinner, a walk after dinner, an earlier night) against your own logs, with a result that is allowed to say "nothing clear"
 
 ### Profile
 - Level and XP, streak, the next badge closest to unlocking, today's and this week's goals, earned badges
@@ -126,11 +127,11 @@ Eight widgets, each with one job, in the app's own colours and following its Lig
 
 ### Settings
 - **You:** name, body & goal (Lose, Keep or Gain, pace, Build muscle, height, age, activity, target weight, hide calorie numbers, optional active calories from Health Connect), water goal and glass size, theme
-- **Scoring:** one screen for category maximums, workout points and step targets, sleep, fasting and penalties, with Reset to defaults
+- **Scoring:** one screen that says what each rule pays you today. Sleep and dinner are scored against your own rhythm as well as the fixed rule, with last night's points under each rule. The point sizes sit under Adjust and save as you change them; Reset to defaults has an Undo
 - **Food & AI:** custom foods with points, ideal portions and nutrition; optional AI key. Foods not logged for more than 7 days move to an archive to keep the list short. They can be restored, still appear in Add Meal search, and come back by themselves when logged. Each food can be marked as a drink with its mL per portion
 - **AI assistant:** your OpenRouter and Groq keys, and **AI usage**: tokens used this week by feature, what each provider says is left today (OpenRouter's free requests; each Groq model's requests and approximate tokens), and the last 20 attempts. Counted on the phone, numbers only
 - **Widgets:** a preview of each, with an Add button that places it on the home screen
-- **Reminders & data:** Quiet / Standard / Coach notification level, reminder times, optional AI-written nudges with a view of exactly what is sent, recent nudges with why each was sent and helpful or not buttons, Excel export, JSON backup and restore, tutorial
+- **Reminders & data:** Quiet / Standard / Coach notification level, reminder times (bedtime, dinner and wake-up follow your usual unless you set one), optional AI-written nudges with a view of exactly what is sent, recent nudges with why each was sent and helpful or not buttons, Excel export, JSON backup and restore, tutorial
 
 ---
 
@@ -162,14 +163,14 @@ The script will:
 
 **Option A — USB (fastest):**
 ```bash
-adb install health-quest-v4.43-debug.apk
+adb install health-quest-v4.44-debug.apk
 ```
 
 **Option B — WiFi (same network):**
 ```bash
 python3 -m http.server 9999 --directory .
 ```
-Then open `http://<your-pc-ip>:9999/health-quest-v4.43-debug.apk` on your phone and tap to install.
+Then open `http://<your-pc-ip>:9999/health-quest-v4.44-debug.apk` on your phone and tap to install.
 
 > Settings → Apps → Install unknown apps → enable for your browser
 

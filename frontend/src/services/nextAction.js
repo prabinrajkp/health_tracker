@@ -3,6 +3,7 @@ import { DEFAULT_WEIGHTS } from './db'
 import { stepTargets } from './scoreMeta'
 import { isLateForDinner, isLateForPerson } from './personalTargets'
 import { fmtClock } from './nudgeTime'
+import { FIXED, fixedBedTo } from './scoringRules'
 
 // Decides the single thing Today tells the user to do next, plus any penalties
 // already applied. Pure: pass `now` in so it can be tested at any hour.
@@ -23,11 +24,11 @@ export function activePenalties({ diet, sleep, weights = DEFAULT_WEIGHTS, person
   const out = []
   const dinnerTime = diet?.meal_times?.dinner || diet?.dinner_time
   if (dinnerTime && Number(dinnerTime.split(':')[0]) >= 21 && p.dinner_after_9pm && isLateForDinner(dinnerTime, personal)) {
-    out.push({ section: 'diet', label: 'Dinner after 9 PM', amount: Math.abs(p.dinner_after_9pm) })
+    out.push({ section: 'diet', label: `Dinner after ${fmtClock(personal?.dinnerLimitMin ?? FIXED.DINNER_FROM)}`, amount: Math.abs(p.dinner_after_9pm) })
   }
   if (sleep?.sleep_time && Number(sleep.sleep_time.split(':')[0]) <= 5 && p.sleep_after_midnight
       && (!personal?.window || isLateForPerson(sleep.sleep_time, personal.window))) {
-    out.push({ section: 'sleep', label: 'Sleep after midnight', amount: Math.abs(p.sleep_after_midnight) })
+    out.push({ section: 'sleep', label: personal?.window ? 'Sleep well past your usual bedtime' : 'Sleep after midnight', amount: Math.abs(p.sleep_after_midnight) })
   }
   return out
 }
@@ -106,7 +107,7 @@ export function computeNextAction({ diet, workout, sleep, weights = DEFAULT_WEIG
   if (!sleepTimerRunning && !sleep?.sleep_time && mins >= 22 * 60) {
     candidates.push({
       key: 'sleep_timer', icon: 'sleep', label: 'Start your sleep timer',
-      note: personal?.window ? `Within 45 minutes of ${fmtClock(personal.window.bedMin)} earns full bedtime points` : 'Before 11:30 PM earns full bedtime points', impact: null, urgent: true,
+      note: personal?.window ? (personal.bedV2 ? `Up to ${fmtClock(personal.window.bedMin + 45)} earns full bedtime points` : `Within 45 minutes of ${fmtClock(personal.window.bedMin)} earns full bedtime points`) : `Before ${fixedBedTo()} earns full bedtime points`, impact: null, urgent: true,
       target: { type: 'log', tab: 'sleep' },
     })
   }

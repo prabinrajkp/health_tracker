@@ -2,8 +2,9 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { format, parseISO } from 'date-fns'
 import toast from 'react-hot-toast'
-import { Moon, Utensils, Scale, Bell, Droplets, Target, Sparkles } from 'lucide-react'
+import { Moon, Utensils, Scale, Bell, Droplets, Target, Sparkles, FlaskConical } from 'lucide-react'
 import { saveConfig } from '../api/client'
+import db from '../services/db'
 import {
   applyRecalculation, undoRecalculation, confirmCompleteDay, enablePersonalTargets,
 } from '../services/localStore'
@@ -12,9 +13,10 @@ import { setNudgeOff, planNudges } from '../services/nudgePlanner'
 import { snooze } from '../services/prompts'
 import { fmtClock } from '../services/nudgeTime'
 import { fmtHours } from '../services/fasting'
+import { KINDS } from '../services/experiments'
 
 const ICONS = {
-  parked_sleep: Moon, partial_day: Utensils, recalc: Scale, personal: Moon,
+  parked_sleep: Moon, partial_day: Utensils, experiment_result: FlaskConical, recalc: Scale, personal: Moon,
   correction: Scale, reminder: Bell, rest_offer: Sparkles, water: Droplets, drift: Target,
 }
 
@@ -47,6 +49,14 @@ function describe(prompt, { today, done, navigate }) {
         onYes: answer(() => confirmCompleteDay(prompt.date), 'Counted as a whole day'), onNo: later('partial_day'),
       }
     }
+    case 'experiment_result':
+      return {
+        title: 'Your experiment has finished',
+        body: `${KINDS[prompt.key]?.title || 'Your experiment'}: four weeks of coin-flip days. See what your own days said.`,
+        yes: 'See the result', no: 'Later',
+        onYes: async () => { snooze('experiment_result', today); navigate('/progress?tab=patterns') },
+        onNo: later('experiment_result'),
+      }
     case 'recalc': {
       const p = prompt.check.preview
       const formulaOffer = !prompt.check.formulaIsMifflin
@@ -91,15 +101,16 @@ function describe(prompt, { today, done, navigate }) {
       const away = prompt.suggestMin != null
       const key = prompt.trigger === 'bedtime' ? 'bed_time' : 'dinner_reminder_time'
       // Whatever the answer, the question waits, and only what is sent afterwards is judged
-      const settle = (id) => async () => { snooze(`reminder:${prompt.trigger}`, today); await saveConfig({ key: `reminder_changed_${prompt.trigger}`, value: String(Date.now()) }) }
+      const settle = () => async () => { snooze(`reminder:${prompt.trigger}`, today); await saveConfig({ key: `reminder_changed_${prompt.trigger}`, value: String(Date.now()) }) }
       return {
         title: `${prompt.name} reminder: ${prompt.ignored} of ${prompt.sent} went unanswered`,
         body: away
-          ? `You usually ${prompt.trigger === 'bedtime' ? 'go to bed' : 'eat'} around ${fmtClock(prompt.trigger === 'bedtime' ? prompt.suggestMin : prompt.suggestMin + 30)}. Move the reminder to ${fmtClock(prompt.suggestMin)}, or turn it off?`
+          ? `You usually ${prompt.trigger === 'bedtime' ? 'go to bed' : 'eat'} around ${fmtClock(prompt.suggestMin + 30)}. Let the reminder follow that, half an hour ahead, at ${fmtClock(prompt.suggestMin)}?`
           : 'It is already at your usual time. Keep it, or turn it off?',
-        yes: away ? `Move to ${fmtClock(prompt.suggestMin)}` : 'Keep it', no: 'Turn it off',
+        yes: away ? 'Follow my usual' : 'Keep it', no: 'Turn it off',
+        // Following the usual means no saved time at all: the reminder moves with the person
         onYes: away
-          ? answer(async () => { await saveConfig({ key, value: hhmm(prompt.suggestMin) }); await settle()(); await planNudges({ skipAi: true }) }, 'Reminder moved')
+          ? answer(async () => { await db.tracker_config.delete(key); await settle()(); await planNudges({ skipAi: true }) }, 'The reminder follows your usual time')
           : answer(settle()),
         onNo: answer(async () => { await setNudgeOff(prompt.trigger, true); await settle()() }, 'Reminder turned off'),
       }

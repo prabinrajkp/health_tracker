@@ -8,6 +8,7 @@ const none = () => null
 const all = {
   parked: { startedAt: 1, endAt: 2 },
   partialDay: { date: '2026-12-23', eaten: 900 },
+  experimentResult: { key: 'early_dinner' },
   check: { canRecalculate: true, preview: { fromEnergy: 2700, toEnergy: 2690 } },
   correction: { targetAfter: 2000 },
   personalOffer: { nights: 10 },
@@ -29,7 +30,7 @@ describe('one question at a time', () => {
     for (let i = 0; i < PROMPT_ORDER.length; i++) {
       const p = choosePrompt(c, TODAY, none)
       seen.push(p.id)
-      c = { ...c, [{ parked_sleep: 'parked', partial_day: 'partialDay', recalc: 'check', correction: 'correction', personal: 'personalOffer', reminder: 'reminder', rest_offer: 'restOffer', water: 'waterAsk', drift: 'drift' }[p.id]]: null }
+      c = { ...c, [{ parked_sleep: 'parked', partial_day: 'partialDay', experiment_result: 'experimentResult', recalc: 'check', correction: 'correction', personal: 'personalOffer', reminder: 'reminder', rest_offer: 'restOffer', water: 'waterAsk', drift: 'drift' }[p.id]]: null }
     }
     expect(seen).toEqual(PROMPT_ORDER)
     expect(choosePrompt(c, TODAY, none)).toBeNull()
@@ -38,7 +39,7 @@ describe('one question at a time', () => {
     const store = (k) => (k === 'hq-ask-recalc' ? '2026-12-20' : null)
     expect(isSnoozed('recalc', TODAY, store)).toBe(true)
     expect(isSnoozed('recalc', '2027-01-10', store)).toBe(false)
-    const { parked, partialDay, ...rest } = all
+    const { parked, partialDay, experimentResult, ...rest } = all
     expect(choosePrompt(rest, TODAY, store).id).toBe('correction')
   })
   it('puts off each reminder question separately, and keeps one answered from coming straight back', () => {
@@ -67,5 +68,18 @@ describe('sick days and rest days', () => {
   it('keep a rest day out of the illness set', () => {
     expect([...toSickOnlySet(rows)]).toEqual(['2026-12-01'])
     expect([...toRestSet(rows)]).toEqual(['2026-12-02'])
+  })
+})
+
+describe('the experiment result question', () => {
+  it('comes after a night or a day waiting for an answer, and before the offers', () => {
+    const { parked, partialDay, ...rest } = all
+    expect(choosePrompt(rest, TODAY, none).id).toBe('experiment_result')
+  })
+  it('waits a week after "Later"', () => {
+    const store = (k) => (k === 'hq-ask-experiment_result' ? '2026-12-20' : null)
+    const { parked, partialDay, ...rest } = all
+    expect(choosePrompt(rest, TODAY, store).id).toBe('recalc')
+    expect(choosePrompt(rest, '2026-12-28', store).id).toBe('experiment_result')
   })
 })

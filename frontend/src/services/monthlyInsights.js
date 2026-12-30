@@ -1,6 +1,7 @@
 import { format, startOfWeek, endOfWeek, eachWeekOfInterval } from 'date-fns'
 import { believableHours } from './sleepGuard'
 import { gradeFor } from './scoreMeta'
+import { FIXED } from './scoringRules'
 
 function buildNarrative({ avgScore, trend, daysLogged, monthName, avgSleep, workoutSessions, junkFoodDays, lateDinnerDays, fastingOn }) {
   const parts = []
@@ -76,7 +77,7 @@ function buildTrajectory({ pastScores, prevAvgScore }) {
   return { currentAvg, firstAvg, secondAvg, halfTrend, projected, prevAvgScore }
 }
 
-export function computeMonthlyInsights({ scores, prevScores, dietLogs, workoutLogs, sleepLogs, year, month, fastingOn = true }) {
+export function computeMonthlyInsights({ scores, prevScores, dietLogs, workoutLogs, sleepLogs, year, month, fastingOn = true, dinnerLimitOn = () => null }) {
   const today      = format(new Date(), 'yyyy-MM-dd')
   const pastScores = scores.filter(s => s.date <= today)
   if (pastScores.length === 0) return null
@@ -99,9 +100,12 @@ export function computeMonthlyInsights({ scores, prevScores, dietLogs, workoutLo
   const workoutSessions = dates.filter(d => workoutMap[d]?.exercise_done).length
   const lateDinnerDays  = dates.filter(d => {
     const diet = dietMap[d]; if (!diet) return false
+    // From 21:00 and also past that day's own limit (the stepping dinner target, when it is on)
+    const limit = dinnerLimitOn(d)
+    const late = (t) => { const [h, m] = String(t).split(':').map(Number); const min = h * 60 + (m || 0); return min >= FIXED.DINNER_FROM && (limit == null || min > limit) }
     const mt = diet.meal_times?.dinner || diet.dinner_time
-    if (mt && Number(mt.split(':')[0]) >= 21) return true
-    return (diet.meal_items || []).filter(i => i.mealType === 'dinner' && i.time).some(i => Number(i.time.split(':')[0]) >= 21)
+    if (mt && late(mt)) return true
+    return (diet.meal_items || []).filter(i => i.mealType === 'dinner' && i.time).some(i => late(i.time))
   }).length
   const junkFoodDays  = dates.filter(d => (dietMap[d]?.meal_items || []).some(i => i.category === 'bad')).length
   const breakfastDays = dates.filter(d => (dietMap[d]?.meal_items || []).some(i => i.mealType === 'breakfast')).length

@@ -6,6 +6,7 @@
 // Pure functions. The switch is dated, so turning it on never rewrites an earlier day.
 import { format, subDays, parseISO, differenceInCalendarDays } from 'date-fns'
 import { isImplausibleNight } from './sleepGuard'
+import { FIXED } from './scoringRules'
 
 export const WINDOW_NIGHTS     = 14   // nights the window is built from
 export const WINDOW_LOOKBACK   = 28   // days searched for them
@@ -74,7 +75,24 @@ export function regularityShare(deltaMin) {
   return 0
 }
 
-export const bedShare  = (sleepTime, window) => (window && sleepTime ? regularityShare(asNight(toMin(sleepTime)) - window.bedMin) : 0)
+// Dated since v4.44 (`bedV2` on a period): an earlier night never pays less than a later one. Any bedtime
+// from 22:00 (or 45 minutes before the usual, if that is earlier) up to 45 minutes past the usual pays
+// full, and the half band is the 45 to 90 minutes past it. Never less than the symmetric rule paid.
+export const BED_EARLY_FLOOR = FIXED.BED_FULL_FROM
+export function bedShareV2(sleepTime, window) {
+  if (!window || !sleepTime) return 0
+  const bed = asNight(toMin(sleepTime))
+  const delta = bed - window.bedMin
+  const old = regularityShare(delta)
+  const fullFrom = Math.min(BED_EARLY_FLOOR, window.bedMin - REGULAR_MIN)
+  let v2 = 0
+  if (bed >= fullFrom && delta <= REGULAR_MIN) v2 = 1
+  else if (delta > REGULAR_MIN && delta <= NEAR_MIN) v2 = 0.5
+  return Math.max(old, v2)
+}
+
+export const bedShare  = (sleepTime, window, v2 = false) =>
+  (v2 ? bedShareV2(sleepTime, window) : (window && sleepTime ? regularityShare(asNight(toMin(sleepTime)) - window.bedMin) : 0))
 export const wakeShare = (wakeTime, window) => (window?.wakeMin != null && wakeTime ? regularityShare(toMin(wakeTime) - window.wakeMin) : 0)
 
 // Too late for this person: well past their usual bedtime. The late-night penalty
@@ -125,7 +143,19 @@ export function personalOn(config, date, sleepLogs = []) {
   const dinner = t.dinnerStartMin != null ? dinnerTargetOn({ startMin: t.dinnerStartMin, from: t.dinnerFrom || t.from }, date) : null
   const window = sleepWindowBefore(date, sleepLogs)
   if (!window && !dinner) return null
-  return { window, dinnerLimitMin: dinner ? dinner.limit : null, dinnerTargetMin: dinner ? dinner.target : null }
+  return { window, dinnerLimitMin: dinner ? dinner.limit : null, dinnerTargetMin: dinner ? dinner.target : null, bedV2: !!t.bedV2 }
+}
+
+// The latest dinner that cost nothing on `date`: the person's stepping limit then, or the fixed 21:00.
+// Past weeks and months are counted against the limit of each day, not today's.
+// null when there is no stepping limit that day: then the fixed rule applies and a dinner from 21:00 costs points.
+export const dinnerLimitOn = (config, date) => personalOn(config, date, [])?.dinnerLimitMin ?? null
+
+// When a day's dinner started: its first item, else the time saved with the meal. This is the time
+// the scoring reads (meal_times.dinner is stamped by the first dinner item).
+export function dinnerStartOf(diet) {
+  const times = (diet?.meal_items || []).filter(i => i.mealType === 'dinner' && i.time).map(i => i.time).sort()
+  return times.length ? times[0] : (diet?.meal_times?.dinner || diet?.dinner_time || null)
 }
 
 // Dinner times of recent days, for the start of the stepping target
@@ -133,10 +163,7 @@ export function usualDinner(dietLogs = [], before, days = 14) {
   const from = format(subDays(parseISO(before), days), 'yyyy-MM-dd')
   const times = dietLogs
     .filter(d => d.date >= from && d.date < before)
-    .map(d => {
-      const items = (d.meal_items || []).filter(i => i.mealType === 'dinner' && i.time).map(i => i.time).sort()
-      return toMin(items.length ? items[0] : (d.meal_times?.dinner || d.dinner_time))
-    })
+    .map(d => toMin(dinnerStartOf(d)))
     .filter(v => v != null)
   return times.length >= MIN_DINNERS ? Math.round(median(times)) : null
 }
@@ -145,7 +172,7 @@ export function usualDinner(dietLogs = [], before, days = 14) {
 export function enableTargets(dietLogs, date, prev = null) {
   const startMin = usualDinner(dietLogs, date)
   const earlier = periodsOf({ personal_targets: prev }).map(p => (p.until && p.until <= date ? p : { ...p, until: p.until || date }))
-  return JSON.stringify({ periods: [...earlier, { from: date, until: null, dinnerStartMin: startMin, dinnerFrom: startMin != null ? date : null }] })
+  return JSON.stringify({ periods: [...earlier, { from: date, until: null, dinnerStartMin: startMin, dinnerFrom: startMin != null ? date : null, bedV2: true }] })
 }
 
 // Turns them off from `date`: the open period ends there and everything before it stays as scored.
@@ -162,4 +189,22 @@ export function withDinnerStart(config, dietLogs, date) {
   const startMin = usualDinner(dietLogs, date)
   if (startMin == null) return null
   return JSON.stringify({ periods: periods.map(p => (p === open ? { ...p, dinnerStartMin: startMin, dinnerFrom: date } : p)) })
+}
+
+// ── The bedtime change, dated ────────────────────────────────────────────────
+// Turns the new bedtime rule on from `date` for a period that was made before it, without touching
+// any earlier day: the open period ends on `date` and a new one begins, carrying the same dinner
+// steps (so the weekly target does not restart). Idempotent, so it runs at every launch and after a
+// restore. Returns the new config value, or null when nothing needs to change.
+export function ensureBedRule(rawConfigValue, date) {
+  const periods = periodsOf({ personal_targets: rawConfigValue })
+  const open = periods.find(p => !p.until && p.from <= date)
+  if (!open || open.bedV2) return null
+  if (open.from === date) return JSON.stringify({ periods: periods.map(p => (p === open ? { ...p, bedV2: true } : p)) })
+  return JSON.stringify({
+    periods: [
+      ...periods.map(p => (p === open ? { ...p, until: date } : p)),
+      { from: date, until: null, dinnerStartMin: open.dinnerStartMin ?? null, dinnerFrom: open.dinnerFrom ?? null, bedV2: true },
+    ],
+  })
 }

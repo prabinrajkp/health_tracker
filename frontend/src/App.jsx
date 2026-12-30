@@ -14,7 +14,7 @@ import Profile from './pages/Profile'
 import Badges from './pages/Badges'
 import Weight from './pages/Weight'
 import Onboarding from './pages/Onboarding'
-import { migrateHistoricalScores, migrateSleepDates, migrateSleepDatesV8, seedDrinkTags } from './services/localStore'
+import { migrateHistoricalScores, migrateSleepDates, migrateSleepDatesV8, seedDrinkTags, runLaunchRules } from './services/localStore'
 import db from './services/db'
 import { planNudges, recordTap, consumeNativeTap, takeNotices, refreshModelList } from './services/nudgePlanner'
 import { seedFoodDefaults } from './services/foodDefaults'
@@ -55,6 +55,7 @@ export default function App() {
     migrateSleepDatesV8().catch(console.error)   // undo v7 mis-convention; runs first
     migrateSleepDates().catch(console.error)
     migrateHistoricalScores().catch(console.error)
+    runLaunchRules().catch(console.error)
     pruneUsage().catch(() => {})
     // Foods are seeded first, then tagged as drinks where the rules recognise them.
     // The first screen waits for this, so today's drinks total is right from the first render.

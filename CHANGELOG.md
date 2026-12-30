@@ -2,6 +2,30 @@
 
 All notable changes to this project are documented here.
 
+## [v4.44] — 2026-12-30
+
+Experiments that test one habit against your own logs, and a Scoring rules screen that says what each rule pays you. See `docs/personal_experiments_plan.md` and `docs/scoring_rules_screen_plan.md`.
+
+### Added
+- **Personal experiments** (Progress → Patterns) — four weeks of coin-flip days test one habit against your own logs: an earlier dinner, a walk after dinner or an earlier night. You guess first, a coin decides which day of each pair is the habit day, and the outcome stays sealed until the end. Because the coin chooses, a drifting bedtime or a bad week hits both kinds of day alike, so a "clear difference" is rarely a false alarm (5% in a simulation of people with no effect at all, against 10 to 31% for before-and-after weeks)
+- **One row on Today during an experiment** — inside the Next card, not a new card: "habit day: dinner by 9:15 PM" or "normal day", ticked when your logs show it was done. One reminder, on habit days only
+- **The result** — a picture of your own pairs of days, a likely range, what can be ruled out ("any gain is probably under 20 min"), your guess beside it, and a lab book of finished tests. "Nothing clear" is a proper ending, and so is "Not tested" when the habit did not really happen
+- **A question on Today when an experiment has finished** — put off for a week with Later
+
+### Changed
+- **Scoring rules reads first and edits second** — every rule says what it pays, in your own times and in the fixed times, with last night's points under it: a bedtime strip, the wake-up and hours rules, the late-night rule, and a Diet card with the late-dinner limit stepping down week by week. The point sizes sit under Adjust, save as you change them, and Reset to defaults has an Undo. There is no Save button on this screen
+- **An earlier night never pays less than a later one** — any bedtime from 22:00 (or 45 minutes before your usual, if earlier) up to 45 minutes past your usual pays full, and 45 to 90 minutes past it half. It starts on the day you update; earlier days keep the scores they had. Applied from 1 October to about 160 days of real logs, no day scored lower and nine scored higher
+- **Bedtime, dinner and wake-up reminders follow your usual times** unless you set one. The bedtime reminder comes 30 minutes before your usual bedtime, and quiet hours stay at your bedtime. The question about a reminder you keep ignoring now offers "Follow my usual"
+- **Weekly and month insights count late dinners against each day's own limit**, not today's, and the score engine and every screen now read your saved points the same way (a saved set missing a group used to score that group as zero)
+- **The labels name the times that really apply** — the Today penalty line, the next-step note, the Log sleep hints (including "half points" where your own rule gives half), the sleep-timer nudge and the dinner lines in Patterns
+- **Backups include experiments**, and restoring one ends a running experiment, which would otherwise point at logs the backup does not have
+
+### Fixed
+- **Saving a settings screen stored the default reminder times over the ones learned from your logs** — one Save anywhere turned every untouched default into a saved time, so "the reminder follows your usual dinner" worked only until then. Save now writes only what you changed, an empty time follows your usual, and a saved time equal to its default is cleared once after you update, and again after restoring a backup made before this version
+- **Reminders could only be switched on by pressing Save on any screen** — the Reminders screen now turns them on when you save there, and other screens leave them alone
+
+---
+
 ## [v4.43] — 2026-12-24
 
 Calorie numbers that match the scale, scores that fit your own rhythm, and a safer backup, built from a real month of logs. See `docs/real_data_insights_plan.md`.

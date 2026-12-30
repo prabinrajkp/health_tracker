@@ -10,6 +10,8 @@ import { fmtClock } from '../services/nudgeTime'
 import { toSickSet } from '../services/sickDays'
 import { believableHours } from '../services/sleepGuard'
 import WeightForecast from './WeightForecast'
+import ExperimentCard from './ExperimentCard'
+import { FIXED } from '../services/scoringRules'
 import { planOn } from '../services/bodyGoal'
 import { isMinor } from '../services/dietetics'
 
@@ -85,6 +87,8 @@ export default function PatternsView() {
       </p>
       {nothing && <Line>Log a few more weeks of sleep, dinner and activity and your patterns will appear here.</Line>}
 
+      <ExperimentCard />
+
       {sleep && (
         <Block title="Your sleep" n={sleep.nights}>
           <Line>
@@ -105,10 +109,10 @@ export default function PatternsView() {
 
       {dinner && (
         <Block title="Your dinner" n={dinner.days}>
-          <Line>Dinner usually starts around <b className="text-text-primary">{fmtClock(dinner.usualMin)}</b>, and {dinner.lateShare}% of dinners start after 9 PM.</Line>
+          <Line>Dinner usually starts around <b className="text-text-primary">{fmtClock(dinner.usualMin)}</b>, and {dinner.lateShare}% of dinners start after {fmtClock(FIXED.DINNER_FROM)}.</Line>
           {personal?.dinnerTargetMin != null && (
             <Line>
-              This week's dinner target is {fmtClock(personal.dinnerTargetMin)}, with a little grace. It steps 15 minutes earlier each week until it reaches 9 PM.
+              This week's dinner target is {fmtClock(personal.dinnerTargetMin)}, with a little grace. It steps 15 minutes earlier each week until it reaches {fmtClock(FIXED.DINNER_FROM)}.
               Observational research links eating earlier in the day with more weight loss (late lunch eaters lost less in one study of 420 people). It does not prove an earlier dinner works the same way.
             </Line>
           )}

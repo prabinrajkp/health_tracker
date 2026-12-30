@@ -14,6 +14,7 @@ import { DayDetailPanel } from '../components/DayDetail'
 import db from '../services/db'
 import { getWeekBounds, computeWeeklySummary } from '../services/weeklyInsights'
 import { computeMonthlyInsights } from '../services/monthlyInsights'
+import { dinnerLimitOn } from '../services/personalTargets'
 import { getMealAnalytics } from '../services/localStore'
 import { weightsFromConfig, categoryMaxes, CATEGORY_COLORS } from '../services/scoreMeta'
 import { col, scoreColor } from '../services/theme'
@@ -296,6 +297,7 @@ export default function Progress() {
       const ins = computeMonthlyInsights({
         scores: s, prevScores: ps, dietLogs: d, workoutLogs: w, sleepLogs: sl, year, month,
         fastingOn: fastingCounts(planOn(goalConfig, mEnd)),
+        dinnerLimitOn: (d) => dinnerLimitOn(goalConfig, d),
       })
       setMonthlyInsights(ins)
     }).catch(() => {})
@@ -327,6 +329,7 @@ export default function Progress() {
         prevScores: pScores, prevDietLogs: pDiet, prevWorkoutLogs: pWorkout, prevSleepLogs: pSleep,
         weights,
         fastingOn: fastingCounts(planOn(goalConfig, end)),
+        dinnerLimitOn: (d) => dinnerLimitOn(goalConfig, d),
       }))
     }).finally(() => setWeekLoading(false))
     getEnergyDays(start, end).then(setWeekNet).catch(() => setWeekNet([]))

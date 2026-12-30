@@ -7,6 +7,7 @@ import { getSleepTimerStart, startSleepTimer, stopSleepTimer, hhmm, formatElapse
 import { calcSleepScore, sleepPenaltyFor } from '../../services/scoring'
 import { isImplausibleNight } from '../../services/sleepGuard'
 import { bedShare, wakeShare, isLateForPerson } from '../../services/personalTargets'
+import { fixedBedTo } from '../../services/scoringRules'
 import { weightsFromConfig, categoryMaxes, CATEGORY_COLORS } from '../../services/scoreMeta'
 import { fmtHours } from '../../services/fasting'
 import { useAutoSave, SectionScore, NoteField, todayStr, TEXT_SAVE_MS } from './shared'
@@ -33,15 +34,18 @@ function TimeHint({ time, type, personal }) {
   // Near the person's own usual time earns the points too, whatever the clock says
   const window = personal?.window
   if (type === 'sleep') {
-    if (window && bedShare(time, window) === 1) return <p className="text-sm text-success mt-1.5">Your usual time — full points</p>
+    const share = bedShare(time, window, personal?.bedV2)
+    if (window && share === 1 && !(h === 22 || (h === 23 && m <= 30))) return <p className="text-sm text-success mt-1.5">Near your usual time — full points</p>
+    if (window && share === 0.5 && h !== 23) return <p className="text-sm text-warning mt-1.5">Near your usual time — half points</p>
     if (h <= 5) return window && !isLateForPerson(time, window)
       ? <p className="text-sm text-text-secondary mt-1.5">Close to your usual time — no late-night penalty</p>
       : <p className="text-sm text-danger mt-1.5">After midnight — penalty applies</p>
-    if (h === 23 && m > 30) return <p className="text-sm text-warning mt-1.5">Just past 11:30 — partial points</p>
+    if (h === 23 && m > 30) return <p className="text-sm text-warning mt-1.5">Just past {fixedBedTo()} — partial points</p>
     if (h >= 22)            return <p className="text-sm text-success mt-1.5">On time — full points</p>
     return null
   }
-  if (window && wakeShare(time, window) === 1 && h >= 8 && !(h === 8 && m === 0)) return <p className="text-sm text-success mt-1.5">Your usual time — full points</p>
+  if (window && wakeShare(time, window) === 1 && h >= 8 && !(h === 8 && m === 0)) return <p className="text-sm text-success mt-1.5">Near your usual time — full points</p>
+  if (window && wakeShare(time, window) === 0.5 && h >= 8) return <p className="text-sm text-warning mt-1.5">Near your usual time — half points</p>
   if (h < 8 || (h === 8 && m === 0)) return <p className="text-sm text-success mt-1.5">Wake time on target</p>
   if (h === 8 || (h === 9 && m === 0)) return <p className="text-sm text-warning mt-1.5">A little late — partial points</p>
   return <p className="text-sm text-danger mt-1.5">Late wake-up — no points</p>

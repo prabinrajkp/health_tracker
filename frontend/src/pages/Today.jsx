@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { format, subDays } from 'date-fns'
 import toast from 'react-hot-toast'
 import {
-  Flame, ChevronRight, AlertTriangle, Check, Utensils, Footprints, Moon, Scale, Dumbbell, PersonStanding, Play, Square, Plus, Undo2, Thermometer, Target,
+  Flame, ChevronRight, AlertTriangle, Check, FlaskConical, Utensils, Footprints, Moon, Scale, Dumbbell, PersonStanding, Play, Square, Plus, Undo2, Thermometer, Target,
 } from 'lucide-react'
 import useStore from '../store/useStore'
 import BottomSheet from '../components/BottomSheet'
@@ -12,6 +12,8 @@ import { DayDetailPanel } from '../components/DayDetail'
 import { getDiet, getWorkout, getSleep, getWeightEntry, getDayKind, markSickDays, unmarkSickDays, getMissedDays, getLatestWeight, saveConfig, saveGoalEntry, getPersonal, getScoresRange } from '../api/client'
 import TodayPrompt from '../components/TodayPrompt'
 import { choosePrompt, loadPromptContext } from '../services/prompts'
+import { getExperimentToday } from '../services/experimentStore'
+import { lcFirst } from '../services/experiments'
 import { refreshPersonalTargets } from '../services/localStore'
 import { betterThanShare } from '../services/rhythms'
 import { BODY_GOALS, UNDERWEIGHT_BMI, planOn, goalHistory, fastingCounts, defaultPace, defaultFasting } from '../services/bodyGoal'
@@ -199,6 +201,7 @@ export default function Today() {
   const [personal, setPersonal]           = useState(null)
   const [better, setBetter]               = useState(null)
   const [prompt, setPrompt]               = useState(null)
+  const [experiment, setExperiment]       = useState(null)   // today's draw in a running experiment
   const sickToday = dayKind !== null
   const [missed, setMissed]               = useState({ days: [], gapStart: null })
   const [answered, setAnswered]           = useState({ unwell: readKey(UNWELL_KEY), catchUp: readKey(CATCH_UP_KEY) })
@@ -209,6 +212,7 @@ export default function Today() {
       getWeightEntry(today).catch(() => null),
     ])
     setLogs({ diet, workout, sleep, yesterdayDiet, weight })
+    getExperimentToday().then(setExperiment).catch(() => setExperiment(null))
   }
 
   const loadSick = async () => {
@@ -515,6 +519,16 @@ export default function Today() {
               <p className="text-sm text-text-secondary">{p.label} cost <span className="font-semibold text-danger">{p.amount} pts</span></p>
             </div>
           ))}
+          {experiment && (
+            <button onClick={() => runAction(experiment.openTarget === 'dinner' ? { type: 'meal', category: 'dinner' } : { type: 'log', tab: experiment.openTarget })}
+              className="w-full flex items-center gap-2 px-4 py-2.5 border-t border-surface-border text-left active:opacity-70">
+              <FlaskConical size={14} className="text-text-secondary shrink-0" />
+              <span className="flex-1 min-w-0 text-sm text-text-secondary">
+                Experiment · <span className="font-semibold text-text-primary">{experiment.role === 'habit' ? 'habit day' : 'normal day'}</span>: {lcFirst(experiment.text)}
+              </span>
+              {experiment.done === true && <Check size={14} className="text-success shrink-0" />}
+            </button>
+          )}
         </section>
         )}
           </>

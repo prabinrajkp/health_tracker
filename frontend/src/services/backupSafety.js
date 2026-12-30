@@ -26,7 +26,9 @@ export const backupHasKeys = (rows = []) => rows.some(r => isSecret(r) && r.valu
 // were made against. A restore brings the backup's history, so a phone's own copy must go when the
 // backup has none, or it would be applied to days it never saw (an old backup restored onto a
 // phone set up since, for instance, would read Mifflin–St Jeor from the start).
-export const DATED_RULE_KEYS = ['energy_basis_history', 'personal_targets', 'recalc_undo', 'complete_days']
+// `migration_v9_unpin_defaults` is here so a backup made before that clean-up, restored onto a phone that
+// has run it, makes the clean-up run again (the phone's flag is dropped when the backup lacks it).
+export const DATED_RULE_KEYS = ['energy_basis_history', 'personal_targets', 'recalc_undo', 'complete_days', 'experiment', 'experiment_history', 'migration_v9_unpin_defaults']
 
 export const staleRuleKeys = (backupRows = []) => {
   const has = new Set(backupRows.map(r => r?.key))

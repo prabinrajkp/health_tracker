@@ -5,20 +5,22 @@ import { format, subDays, parseISO, startOfMonth, endOfMonth, isLastDayOfMonth, 
 import db from './db'
 import { weightsFromConfig, stepTargets } from './scoreMeta'
 import { planOn } from './bodyGoal'
-import { personalOn } from './personalTargets'
+import { personalOn, dinnerLimitOn } from './personalTargets'
 import { toSickOnlySet, toRestSet } from './sickDays'
 import { mealTimeOf } from './fasting'
 import { toMinutes } from './nudgeTime'
 import { computeWeeklySummary, getWeekBounds } from './weeklyInsights'
 import { findPatterns } from './nudgePatterns'
 import { currentIfThen } from './ifThen'
+import { parseExperiment } from './experiments'
 import { computeQuests } from './questEngine'
 import { getThisWeekBadgeStates } from './badgeEngine'
 import { getSleepTimerStart } from './sleepTimer'
 import { getStreak, getWaterDay, getWaterGoal } from './localStore'
 import { waterTotals } from './hydration'
 
-export const DEFAULT_TIMES = { bed: '23:00', wake: '06:30', dinner: '20:00', lunch: '12:30', eveningLog: '22:00' }
+import { DEFAULT_TIMES } from './reminderDefaults'
+export { DEFAULT_TIMES }
 const HISTORY_DAYS = 35
 const USUAL_WINDOW = 14
 const MIN_USUAL_DAYS = 4
@@ -47,7 +49,7 @@ function weekWrap(raw, now, weights) {
     workoutLogs: within(raw.workouts, start, end), sleepLogs: within(raw.sleeps, start, end),
     prevScores: within(raw.scores, ps, pe), prevDietLogs: within(raw.diets, ps, pe),
     prevWorkoutLogs: within(raw.workouts, ps, pe), prevSleepLogs: within(raw.sleeps, ps, pe),
-    weights,
+    weights, dinnerLimitOn: (d) => dinnerLimitOn(raw.config || {}, d),
   })
   return summary
 }
@@ -85,6 +87,9 @@ export function deriveFacts(raw, now = new Date()) {
   }
   const pick = (key, fallback, learned) => toMinutes(config[key]) ?? learned ?? toMinutes(fallback)
   const wake = pick('wake_time', DEFAULT_TIMES.wake, usual.wake)
+  // A saved bedtime is the person's choice. Without one, the reminder follows the usual bedtime and
+  // fires 30 minutes ahead of it, while quiet hours and the bedtime itself stay at the usual.
+  const bedFollows = toMinutes(config.bed_time) == null && usual.bed != null
   const times = {
     wake,
     bed:        asNight(pick('bed_time', DEFAULT_TIMES.bed, usual.bed)),
@@ -93,6 +98,8 @@ export function deriveFacts(raw, now = new Date()) {
     lunch:      toMinutes(config.lunch_reminder_time)  ?? toMinutes(DEFAULT_TIMES.lunch),
     eveningLog: toMinutes(config.evening_log_time)     ?? toMinutes(DEFAULT_TIMES.eveningLog),
   }
+  times.bedReminder = bedFollows ? times.bed - 30 : times.bed
+  times.follows = { bed: bedFollows, dinner: toMinutes(config.dinner_reminder_time) == null && usual.dinner != null }
 
   const dietToday = dietBy[today], workoutToday = workoutBy[today]
   const anyMealToday = (dietToday?.meal_items || []).length > 0
@@ -153,6 +160,7 @@ export function deriveFacts(raw, now = new Date()) {
     plan, times, usual,
     penaltyDinner: Math.abs(weights.penalties?.dinner_after_9pm ?? 0),
     dinnerLimit: personalOn(config, today, raw.sleeps || [])?.dinnerLimitMin ?? 21 * 60,
+    personalBed: !!personalOn(config, today, raw.sleeps || [])?.window,
     stepTarget: steps.full,
     points: { steps: weights.workout?.steps_8000 ?? 0, walk: weights.workout?.post_dinner_walk ?? 0, exercise: weights.workout?.exercise_session ?? 0 },
     logged: {
@@ -186,6 +194,7 @@ export function deriveFacts(raw, now = new Date()) {
     patterns: findPatterns(patternDays),
     quest: weeklyQuest, badge,
     ifThen: currentIfThen(config, now),
+    experiment: parseExperiment(config.experiment),
     drinks: { ml: raw.waterMl || 0, goalMl: raw.waterGoalMl || 0 },
   }
 }

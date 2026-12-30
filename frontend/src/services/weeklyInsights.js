@@ -1,6 +1,8 @@
 import { startOfWeek, endOfWeek, format, addWeeks } from 'date-fns'
 import { believableHours } from './sleepGuard'
 import { stepTargets, gradeFor } from './scoreMeta'
+import { FIXED } from './scoringRules'
+import { fmtClock } from './nudgeTime'
 
 // ── Week boundary helpers ────────────────────────────────────────────────────
 export function getWeekBounds(refDate) {
@@ -19,13 +21,17 @@ function safeAvg(arr) {
   return valid.length ? valid.reduce((a, b) => a + b, 0) / valid.length : 0
 }
 
-function isLateDinner(dietLog) {
+// A dinner from 21:00 that is also past that day's limit. The limit is 21:00 unless the person's
+// own stepping dinner target is on (see personalTargets.dinnerLimitOn).
+const toMins = (t) => { const [h, m] = String(t).split(':').map(Number); return h * 60 + (m || 0) }
+function isLateDinner(dietLog, limit = null) {
   if (!dietLog) return false
+  const late = (t) => { const m = toMins(t); return m >= FIXED.DINNER_FROM && (limit == null || m > limit) }
   const mt = dietLog.meal_times?.dinner || dietLog.dinner_time
-  if (mt && Number(mt.split(':')[0]) >= 21) return true
+  if (mt && late(mt)) return true
   return (dietLog.meal_items || [])
     .filter(i => i.mealType === 'dinner' && i.time)
-    .some(i => Number(i.time.split(':')[0]) >= 21)
+    .some(i => late(i.time))
 }
 
 function hasBreakfast(dietLog) {
@@ -64,7 +70,7 @@ const NO_FASTING_FIXES = {
 
 const FIX_MAP = {
   late_dinner:       'Move dinner before 8:45 PM — it removes your most frequent penalty and protects your fasting window',
-  poor_sleep:        'Lock your sleep window to 11 PM → 7 AM — a steady seven hours earns the full sleep-duration points',
+  poor_sleep:        'Keep your sleep window steady — seven hours or more earns the full sleep-duration points',
   no_workout:        'Schedule 30-min activity on your two lowest-score days — even a brisk walk earns full exercise points',
   no_breakfast:      'Log breakfast 5 out of 7 days — it adds diet points and starts the day well',
   poor_steps:        'Take a 15-min post-dinner walk — it adds steps, earns the walk points, and helps your fasting window',
@@ -77,7 +83,7 @@ const FIX_MAP = {
 export function computeWeeklySummary({
   scores, dietLogs, workoutLogs, sleepLogs,
   prevScores, prevDietLogs, prevWorkoutLogs, prevSleepLogs,
-  weights, fastingOn = true,
+  weights, fastingOn = true, dinnerLimitOn = () => null,
 }) {
   const fixes = fastingOn ? FIX_MAP : { ...FIX_MAP, ...NO_FASTING_FIXES }
   // Step targets and the late-dinner cost follow the user's scoring settings
@@ -111,7 +117,7 @@ export function computeWeeklySummary({
   const avgSleep        = Math.round(safeAvg(sleepHoursList) * 10) / 10
   const totalSteps      = stepsList.reduce((a, b) => a + b, 0)
 
-  const lateDinnerDays   = dates.filter(d => isLateDinner(dietMap[d])).length
+  const lateDinnerDays   = dates.filter(d => isLateDinner(dietMap[d], dinnerLimitOn(d))).length
   const breakfastDays    = dates.filter(d => hasBreakfast(dietMap[d])).length
   const lunchDays        = dates.filter(d => hasLunch(dietMap[d])).length
   const junkFoodDays     = dates.filter(d => junkCount(dietMap[d]) > 0).length
@@ -149,7 +155,7 @@ export function computeWeeklySummary({
   const trend             = prevPast.length > 0 ? avgScore - prevAvgScore : null
   const prevAvgSteps      = Math.round(safeAvg(prevDates.map(d => prevWorkoutMap[d]?.steps || prevPast.find(s => s.date === d)?.steps || 0)))
   const prevSessions      = prevDates.filter(d => prevWorkoutMap[d]?.exercise_done).length
-  const prevLateDinners   = prevDates.filter(d => isLateDinner(prevDietMap[d])).length
+  const prevLateDinners   = prevDates.filter(d => isLateDinner(prevDietMap[d], dinnerLimitOn(d))).length
   const prevBreakfastDays = prevDates.filter(d => hasBreakfast(prevDietMap[d])).length
   const prevAvgSleep      = Math.round(safeAvg(prevDates.map(d => believableHours(prevSleepMap[d]?.sleep_hours)).filter(h => h > 0)) * 10) / 10
 
@@ -197,7 +203,7 @@ export function computeWeeklySummary({
   const damage = []
 
   if (lateDinnerDays >= 3)
-    damage.push({ key: 'late_dinner', text: `${lateDinnerDays} late dinners (after 9 PM)`, detail: dinnerCost ? `Up to ${dinnerCost} pts each` : 'Each one shortens your fasting window' })
+    damage.push({ key: 'late_dinner', text: `${lateDinnerDays} late dinners (${(dates.length && dinnerLimitOn(dates[dates.length - 1]) != null) ? `after ${fmtClock(dinnerLimitOn(dates[dates.length - 1]))}` : `${fmtClock(FIXED.DINNER_FROM)} or later`})`, detail: dinnerCost ? `Up to ${dinnerCost} pts each` : 'Each one shortens your fasting window' })
 
   if (poorSleepDays >= 3)
     damage.push({ key: 'poor_sleep', text: `Sleep <7h on ${poorSleepDays} days`, detail: 'Short nights miss the sleep-duration points' })
@@ -226,7 +232,7 @@ export function computeWeeklySummary({
 
   for (const s of badDays) {
     const d = s.date
-    if (isLateDinner(dietMap[d]))                                       bumpCause('late_dinner')
+    if (isLateDinner(dietMap[d], dinnerLimitOn(d)))                     bumpCause('late_dinner')
     if (!workoutMap[d]?.exercise_done)                                  bumpCause('no_workout')
     const sh = sleepMap[d]?.sleep_hours || 0
     if (sh > 0 && sh < 7)                                               bumpCause('poor_sleep')
@@ -245,7 +251,7 @@ export function computeWeeklySummary({
   // ── Stacked failure detection ────────────────────────────────────────────
   const stackedFailures = []
   for (const d of dates) {
-    const late = isLateDinner(dietMap[d])
+    const late = isLateDinner(dietMap[d], dinnerLimitOn(d))
     const sh   = sleepMap[d]?.sleep_hours || 0
     const poorSleep = sh > 0 && sh < 7
     if (late && poorSleep)

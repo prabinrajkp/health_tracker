@@ -17,7 +17,7 @@ import { estimateWaterGoal, resolveWaterGoal, formatLitres, waterTotals, goalMet
 import { splitFoods, ARCHIVE_AFTER_DAYS } from '../services/foodArchive'
 import { ruleTag, applyDrinkTag, isDrinkFood, clampMl, ML_LIMITS } from '../services/drinkTagging'
 import { stampTodayDrinkItems } from '../api/client'
-import { getFoodUsage, reviveFood, getEnergyDays, syncEnergyBasis, applyRecalculation, undoRecalculation, revertToOriginalFormula, enablePersonalTargets, disablePersonalTargets } from '../services/localStore'
+import { getFoodUsage, reviveFood, getEnergyDays, syncEnergyBasis, applyRecalculation, undoRecalculation, revertToOriginalFormula, enablePersonalTargets, disablePersonalTargets, runLaunchRules } from '../services/localStore'
 import { basisOn } from '../services/energyBasis'
 import { NOTIFICATION_MODES, DEFAULT_NOTIFICATION_MODE } from '../services/reminders'
 import { planNudges } from '../services/nudgePlanner'
@@ -36,6 +36,11 @@ import { round10 } from '../services/energy'
 import { backupConfigRows, planRestore, DATE_TABLES } from '../services/backupSafety'
 import { isActive } from '../services/personalTargets'
 import { Toggle } from './log/shared'
+import ScoringRules from '../components/ScoringRules'
+import { DEFAULT_TIMES } from '../services/reminderDefaults'
+import { weightsFromConfig } from '../services/scoreMeta'
+import { fixedBedFullText, fixedBedTo, fixedWakeBy, fixedDinnerFrom } from '../services/scoringRules'
+import { sleepWindowBefore, usualDinner } from '../services/personalTargets'
 import { HealthConnect } from 'capacitor-health-connect'
 import { hasLlmKey, analyzeFoodWithAI, bulkAnalyzeFoodsWithAI, bulkTagDrinksWithAI } from '../services/llmApi'
 
@@ -69,6 +74,26 @@ function Stepper({ label, sublabel, value, onChange, min = 0, max = 20 }) {
         <button onClick={() => onChange(Math.min(max, value + 1))} aria-label={`More: ${label}`}
           className="w-9 h-9 flex items-center justify-center text-text-secondary"><Plus size={14} /></button>
       </div>
+    </div>
+  )
+}
+
+// A reminder time that follows the person's usual unless they set one
+function UsualTime({ label, value, onChange, usual, fallback, note }) {
+  return (
+    <div>
+      <label className="text-xs font-semibold text-text-secondary block mb-1.5">{label}</label>
+      {value ? (
+        <>
+          <input type="time" className="input" value={value} onChange={e => onChange(e.target.value)} />
+          <button type="button" onClick={() => onChange('')} className="text-xs text-brand-light mt-1.5 underline">Follow my usual</button>
+        </>
+      ) : (
+        <button type="button" onClick={() => onChange(usual || fallback)} className="input w-full text-left text-text-secondary leading-tight">
+          <span className="block text-sm">Follows your usual</span>
+          <span className="block text-xs text-text-muted">{usual ? `${usual}${note ? `, ${note}` : ''}` : `${fallback} until your logs show it`}</span>
+        </button>
+      )}
     </div>
   )
 }
@@ -170,11 +195,12 @@ export default function Settings() {
   const [foodUsage, setFoodUsage]         = useState(null)   // last-logged dates; null while loading
   const [archiveOpen, setArchiveOpen]     = useState(false)
   const [newOption, setNewOption]     = useState({ ...EMPTY_OPTION })
-  const [bedTime, setBedTime]         = useState('23:00')
-  const [wakeTime, setWakeTime]       = useState('06:30')
+  // An empty time follows the person's usual. Only a time they chose is ever saved.
+  const [bedTime, setBedTime]         = useState('')
+  const [wakeTime, setWakeTime]       = useState('')
   const [stepTimes, setStepTimes]     = useState(['10:00', '14:00', '18:00'])
   const [lunchReminderTime, setLunchReminderTime] = useState('12:30')
-  const [dinnerReminderTime, setDinnerReminderTime] = useState('20:00')
+  const [dinnerReminderTime, setDinnerReminderTime] = useState('')
   const [eveningLogTime, setEveningLogTime] = useState('22:00')
   const [notificationMode, setNotificationMode] = useState(DEFAULT_NOTIFICATION_MODE)
   const [waterGoalMode, setWaterGoalMode]     = useState('auto')   // 'auto' | 'custom' | 'off'
@@ -185,6 +211,9 @@ export default function Settings() {
   const activeSection = resolveSection(searchParams.get('section')) || null
   const setActiveSection = (key) => navigate(`/settings?section=${key}`)
   const versionTaps = useRef(0)
+  const loadedRef = useRef({})            // the saved settings as last read, to save only what changed
+  const savedWeightsRef = useRef(null)    // the saved points as JSON, to auto-save only real changes
+  const [usualTimes, setUsualTimes] = useState({ bed: null, wake: null, dinner: null })
 
   // Developer tools
   const [devUnlocked, setDevUnlocked] = useState(false)
@@ -201,7 +230,9 @@ export default function Settings() {
     getConfig().then(items => {
       const map = {}
       items.forEach(i => { map[i.key] = i.value })
-      if (map.score_weights)       { try { setWeights(JSON.parse(map.score_weights)) } catch {} }
+      loadedRef.current = map
+      // Read the way the score engine and every other screen read them: merged with the defaults
+      { const w = weightsFromConfig(map); setWeights(w); savedWeightsRef.current = JSON.stringify(w); latestWeightsRef.current = savedWeightsRef.current }
       if (map.player_name)         setPlayerName(map.player_name)
       if (map.target_weight)       setTargetWeight(map.target_weight)
       if (map.height_cm)           setHeightCm(map.height_cm)
@@ -510,6 +541,48 @@ export default function Settings() {
     } catch { toast.error('Could not open Health Connect') }
   }
 
+  // The Scoring screen has no Save button: a change to the points is saved a moment after it is made
+  const latestWeightsRef = useRef(null)
+  const persistWeights = async () => {
+    const json = latestWeightsRef.current
+    if (json == null || savedWeightsRef.current == null || json === savedWeightsRef.current) return
+    savedWeightsRef.current = json
+    try { await saveConfig({ key: 'score_weights', value: json }); await fetchTodayScore() }
+    catch { savedWeightsRef.current = null; toast.error('Could not save the points') }
+  }
+  // Not tied to the section being open: leaving the screen, or tapping Undo afterwards, still saves
+  useEffect(() => {
+    latestWeightsRef.current = JSON.stringify(weights)
+    const t = setTimeout(persistWeights, 600)
+    return () => clearTimeout(t)
+  }, [weights])
+  useEffect(() => () => { persistWeights() }, [])
+
+  const resetWeights = () => {
+    const before = weights
+    setWeights(DEFAULT_WEIGHTS)
+    toast((t) => (
+      <span className="flex items-center gap-3">
+        <span>Points reset to the defaults</span>
+        <button className="font-semibold text-brand-light shrink-0" onClick={() => { toast.dismiss(t.id); setWeights(before) }}>Undo</button>
+      </span>
+    ), { duration: 8000 })
+  }
+
+  // What "follows my usual" would be, for the Reminders screen
+  useEffect(() => {
+    if (activeSection !== 'reminders') return
+    const now = new Date(), today = format(now, 'yyyy-MM-dd'), back = (n) => format(new Date(now.getTime() - n * 86400000), 'yyyy-MM-dd')
+    Promise.all([
+      db.sleep_logs.where('date').between(back(28), today, true, false).toArray(),
+      db.diet_logs.where('date').between(back(14), today, true, false).toArray(),
+    ]).then(([sleeps, diets]) => {
+      const w = sleepWindowBefore(today, sleeps), d = usualDinner(diets, today, 14)
+      const hh = (m) => (m == null ? null : `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(Math.round(m) % 60).padStart(2, '0')}`)
+      setUsualTimes({ bed: hh(w?.bedMin), wake: hh(w?.wakeMin), dinner: d != null ? hh(Math.max(d - 30, 17 * 60)) : null })
+    }).catch(() => {})
+  }, [activeSection])
+
   const handleSave = async () => {
     if (goalCheck.blocks.length) {
       toast.error(goalCheck.blocks[0])
@@ -531,24 +604,34 @@ export default function Settings() {
         saveConfig({ key: 'custom_meal_options',  value: JSON.stringify(customOptions) }),
         saveConfig({ key: 'openrouter_api_key',   value: openrouterKey.trim() }),
         saveConfig({ key: 'groq_api_key',         value: groqKey.trim() }),
-        saveConfig({ key: 'bed_time',              value: bedTime }),
-        saveConfig({ key: 'wake_time',             value: wakeTime }),
-        saveConfig({ key: 'step_reminder_times',   value: JSON.stringify(stepTimes) }),
-        saveConfig({ key: 'lunch_reminder_time',   value: lunchReminderTime }),
-        saveConfig({ key: 'dinner_reminder_time',  value: dinnerReminderTime }),
-        saveConfig({ key: 'evening_log_time',      value: eveningLogTime }),
-        saveConfig({ key: 'notification_mode',     value: notificationMode }),
-        saveConfig({ key: 'reminders_on',          value: 'true' }),
         saveConfig({ key: 'water_goal_mode',       value: waterGoalMode }),
         saveConfig({ key: 'water_goal_custom_ml',  value: waterGoalCustom }),
         saveConfig({ key: 'water_glass_ml',        value: waterGlassMl }),
       ])
+      // Reminder times. A time nobody chose is never written: Save used to store every default it held,
+      // which then won over the times learned from the person's own logs. An empty time follows the usual.
+      const was = loadedRef.current || {}
+      const onReminders = activeSection === 'reminders'
+      const changed = (key, value, fallback) => String(value) !== String(was[key] ?? fallback)
+      const writes = []
+      for (const [key, value] of [['bed_time', bedTime], ['wake_time', wakeTime], ['dinner_reminder_time', dinnerReminderTime]]) {
+        if (value) { if (value !== (was[key] ?? '')) writes.push(saveConfig({ key, value })) }
+        else if (was[key]) writes.push(db.tracker_config.delete(key))
+      }
+      if (changed('lunch_reminder_time', lunchReminderTime, DEFAULT_TIMES.lunch)) writes.push(saveConfig({ key: 'lunch_reminder_time', value: lunchReminderTime }))
+      if (changed('evening_log_time', eveningLogTime, DEFAULT_TIMES.eveningLog)) writes.push(saveConfig({ key: 'evening_log_time', value: eveningLogTime }))
+      if (changed('step_reminder_times', JSON.stringify(stepTimes), JSON.stringify(['10:00', '14:00', '18:00']))) writes.push(saveConfig({ key: 'step_reminder_times', value: JSON.stringify(stepTimes) }))
+      // Choosing how much to be reminded, on the Reminders screen, is what turns reminders on
+      if (onReminders) { writes.push(saveConfig({ key: 'notification_mode', value: notificationMode })); writes.push(saveConfig({ key: 'reminders_on', value: 'true' })) }
+      else if (changed('notification_mode', notificationMode, DEFAULT_NOTIFICATION_MODE)) writes.push(saveConfig({ key: 'notification_mode', value: notificationMode }))
+      await Promise.all(writes)
       await syncEnergyBasis(activityLevel)
       await saveGoalIfChanged()
       await fetchConfig()
+      loadedRef.current = Object.fromEntries((await getConfig()).map(r => [r.key, r.value]))
       // Anything already logged today picks up the drink tags just saved
       await stampTodayDrinkItems().catch(() => {})
-      await planNudges({ requestPermission: true })
+      await planNudges({ requestPermission: onReminders })
       toast.success('Settings saved')
     } catch { toast.error('Failed to save') }
     finally { setSaving(false) }
@@ -744,8 +827,11 @@ export default function Settings() {
         // A sick day never has a score, whatever else the backup held for that date
         if (plan.sickDates.length) await db.daily_scores.where('date').anyOf(plan.sickDates).delete()
       })
+      await runLaunchRules().catch(() => {})     // the dated bedtime rule and unpinned default times, for an older backup
       await fetchConfig()
-      toast.success(`Imported — ${diet_logs?.length ?? 0} diet · ${workout_logs?.length ?? 0} workout · ${sleep_logs?.length ?? 0} sleep logs`)
+      // A running experiment points at logs the backup does not have, so it ends with the restore
+      const endedExperiment = plan.staleKeys.includes('experiment') && phoneConfig.some(r => r.key === 'experiment')
+      toast.success(`Imported — ${diet_logs?.length ?? 0} diet · ${workout_logs?.length ?? 0} workout · ${sleep_logs?.length ?? 0} sleep logs${endedExperiment ? '. Your running experiment was ended.' : ''}`)
     } catch (err) { console.error('[Import]', err); toast.error('Import failed — check the file format') }
     finally { setImporting(false) }
   }
@@ -801,7 +887,7 @@ export default function Settings() {
       { key: 'appearance', Icon: Sun,        label: 'Theme',       desc: theme === 'system' ? 'Follows your phone' : theme === 'dark' ? 'Dark' : 'Light' },
     ] },
     { title: 'Scoring', items: [
-      { key: 'scoring', Icon: Sliders, label: 'Scoring rules', desc: `Advanced · Diet ${weights.diet_max} · Workout ${weights.workout_max} · Sleep ${weights.sleep_max}` },
+      { key: 'scoring', Icon: Sliders, label: 'Scoring rules', desc: `What each rule pays · Diet ${weights.diet_max} · Workout ${weights.workout_max} · Sleep ${weights.sleep_max}` },
     ] },
     { title: 'Food & AI', items: [
       { key: 'foods',       Icon: Sparkles, label: 'Custom foods', desc: `${activeFoods.length} food${activeFoods.length !== 1 ? 's' : ''}${archivedFoods.length ? ` · ${archivedFoods.length} archived` : ''}` },
@@ -809,7 +895,7 @@ export default function Settings() {
       { key: 'exercises',   Icon: Dumbbell, label: 'Your exercises', desc: 'Learned names and saved routines' },
     ] },
     { title: 'Reminders & data', items: [
-      { key: 'reminders', Icon: Bell,     label: 'Reminders',        desc: `${modeLabel} · bed ${bedTime}` },
+      { key: 'reminders', Icon: Bell,     label: 'Reminders',        desc: `${modeLabel} · ${bedTime ? `bed ${bedTime}` : 'follows your usual'}` },
       { key: 'widgets',   Icon: LayoutGrid, label: 'Widgets',        desc: 'See and log from your home screen' },
       { key: 'export',    Icon: Download, label: 'Export & backup',  desc: 'Excel · JSON backup · restore' },
       { key: 'tutorial',  Icon: BookOpen, label: 'How scoring works', desc: 'A three-step tour' },
@@ -1152,96 +1238,79 @@ export default function Settings() {
     if (activeSection === 'scoring') return (
       <div className="flex flex-col h-full">
         <DetailHeader title="Scoring rules" onBack={back} />
-        <div className="overflow-y-auto flex-1 px-4 py-4 space-y-5">
-          <p className="text-xs text-text-muted px-1">
-            Advanced. The defaults suit most people — change these only if you want the score to weigh things differently.
-          </p>
+        <div className="overflow-y-auto flex-1 px-4 py-4 pb-24">
+          <ScoringRules weights={weights} switchOn={personalOn} onSwitch={togglePersonal} restOn={restOn} onRest={toggleRest} onReset={resetWeights}>
+            <div>
+              <p className="section-label">Category maximums</p>
+              <div className="group-list">
+                <Stepper label="Diet max points"    value={weights.diet_max}    onChange={v => setWeights(w => ({ ...w, diet_max: v }))}    max={50} />
+                <Stepper label="Workout max points" value={weights.workout_max} onChange={v => setWeights(w => ({ ...w, workout_max: v }))} max={50} />
+                <Stepper label="Sleep max points"   value={weights.sleep_max}   onChange={v => setWeights(w => ({ ...w, sleep_max: v }))}   max={50} />
+              </div>
+              <div className="flex items-center justify-between mt-2 px-1">
+                <span className="text-xs text-text-muted">The three add up to</span>
+                <span className={`badge ${totalMax === 100 ? 'badge-success' : 'badge-warning'}`}>{totalMax} pts</span>
+              </div>
+              <p className="text-xs text-text-muted mt-1 px-1">Fasting and calories add on top. A day never scores above 100.</p>
+            </div>
 
-          <div>
-            <p className="section-label">Your own rhythm</p>
-            <div className="group-list">
-              <Toggle label="Score sleep and dinner against my own times"
-                sublabel="Each day keeps the better of the fixed rule and one built from your usual bedtime, wake time and dinner. Points can only go up. Applies from today"
-                checked={personalOn} onChange={togglePersonal} />
-              <Toggle label="Rest day option on Today"
-                sublabel="A planned day off: no score, your streak is safe, and the drinks goal stays"
-                checked={restOn} onChange={toggleRest} />
-            </div>
-          </div>
-
-          <div>
-            <p className="section-label">Category maximums</p>
-            <div className="group-list">
-              <Stepper label="Diet max points"    value={weights.diet_max}    onChange={v => setWeights(w => ({ ...w, diet_max: v }))}    max={50} />
-              <Stepper label="Workout max points" value={weights.workout_max} onChange={v => setWeights(w => ({ ...w, workout_max: v }))} max={50} />
-              <Stepper label="Sleep max points"   value={weights.sleep_max}   onChange={v => setWeights(w => ({ ...w, sleep_max: v }))}   max={50} />
-            </div>
-            <div className="flex items-center justify-between mt-2 px-1">
-              <span className="text-xs text-text-muted">Total of the three</span>
-              <span className={`badge ${totalMax === 100 ? 'badge-success' : 'badge-warning'}`}>{totalMax} pts</span>
-            </div>
-          </div>
-
-          <div>
-            <p className="section-label">Workout</p>
-            <div className="group-list">
-              <Stepper label="Steps at the full-credit target" sublabel="Half earned at the partial target" value={weights.workout?.steps_8000 ?? 15} onChange={v => setW('workout', 'steps_8000', v)} max={20} />
-              <Stepper label="Extra at the bonus start"         sublabel="Then up to +10 more by the bonus end" value={weights.workout?.steps_10000_bonus ?? 3} onChange={v => setW('workout', 'steps_10000_bonus', v)} />
-              <Stepper label="Post-dinner walk"                 value={weights.workout?.post_dinner_walk ?? 10} onChange={v => setW('workout', 'post_dinner_walk', v)} />
-              <Stepper label="Exercise session"                 value={weights.workout?.exercise_session ?? 10} onChange={v => setW('workout', 'exercise_session', v)} />
-            </div>
-            <div className="card mt-3">
-              <p className="section-label mb-3">Step targets</p>
-              <div className="grid grid-cols-2 gap-3">
-                {[
-                  { label: 'Partial credit from', key: 'steps_half_threshold', def: 5000,  hint: 'Half the step points' },
-                  { label: 'Full credit from',    key: 'steps_full_threshold', def: 8000,  hint: 'All the step points' },
-                  { label: 'Bonus starts at',     key: 'steps_bonus_start',    def: 10000, hint: 'Extra points begin' },
-                  { label: 'Bonus ends at',       key: 'steps_bonus_end',      def: 18000, hint: 'Maximum bonus' },
-                ].map(({ label, key, def, hint }) => (
-                  <div key={key}>
-                    <label className="text-xs font-semibold text-text-secondary block mb-1">{label}</label>
-                    <input type="number" step="500" min="0" max="50000" className="input text-center tabular-nums"
-                      value={weights.workout?.[key] ?? def} onChange={e => setW('workout', key, Number(e.target.value))} />
-                    <p className="text-xs text-text-muted mt-0.5">{hint}</p>
-                  </div>
-                ))}
+            <div>
+              <p className="section-label">Workout</p>
+              <div className="group-list">
+                <Stepper label="Steps at the full-credit target" sublabel="Half earned at the partial target" value={weights.workout?.steps_8000 ?? 15} onChange={v => setW('workout', 'steps_8000', v)} max={20} />
+                <Stepper label="Extra at the bonus start"         sublabel="Then up to +10 more by the bonus end" value={weights.workout?.steps_10000_bonus ?? 3} onChange={v => setW('workout', 'steps_10000_bonus', v)} />
+                <Stepper label="Post-dinner walk"                 value={weights.workout?.post_dinner_walk ?? 10} onChange={v => setW('workout', 'post_dinner_walk', v)} />
+                <Stepper label="Exercise session"                 value={weights.workout?.exercise_session ?? 10} onChange={v => setW('workout', 'exercise_session', v)} />
+              </div>
+              <div className="card mt-3">
+                <p className="section-label mb-3">Step targets</p>
+                <div className="grid grid-cols-2 gap-3">
+                  {[
+                    { label: 'Partial credit from', key: 'steps_half_threshold', def: 5000,  hint: 'Half the step points' },
+                    { label: 'Full credit from',    key: 'steps_full_threshold', def: 8000,  hint: 'All the step points' },
+                    { label: 'Bonus starts at',     key: 'steps_bonus_start',    def: 10000, hint: 'Extra points begin' },
+                    { label: 'Bonus ends at',       key: 'steps_bonus_end',      def: 18000, hint: 'Maximum bonus' },
+                  ].map(({ label, key, def, hint }) => (
+                    <div key={key}>
+                      <label className="text-xs font-semibold text-text-secondary block mb-1">{label}</label>
+                      <input type="number" step="500" min="0" max="50000" className="input text-center tabular-nums"
+                        value={weights.workout?.[key] ?? def} onChange={e => setW('workout', key, Number(e.target.value))} />
+                      <p className="text-xs text-text-muted mt-0.5">{hint}</p>
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
-          </div>
 
-          <div>
-            <p className="section-label">Sleep</p>
-            <div className="group-list">
-              <Stepper label="Asleep before 11:30 PM"                                               value={weights.sleep?.sleep_before_1130 ?? 10} onChange={v => setW('sleep', 'sleep_before_1130', v)} />
-              <Stepper label="7+ hours of sleep" sublabel="Effective hours, after screen time"      value={weights.sleep?.seven_plus_hours   ?? 12} onChange={v => setW('sleep', 'seven_plus_hours', v)} />
-              <Stepper label="Awake by 8 AM"     sublabel="Full by 8 AM · half until 9 · none after" value={weights.sleep?.wake_by_7          ?? 8}  onChange={v => setW('sleep', 'wake_by_7', v)} />
+            <div>
+              <p className="section-label">Sleep points</p>
+              <div className="group-list">
+                <Stepper label="Bedtime"   sublabel={`Full ${fixedBedFullText()}, or near your usual`} value={weights.sleep?.sleep_before_1130 ?? 10} onChange={v => setW('sleep', 'sleep_before_1130', v)} />
+                <Stepper label="7+ hours of sleep" sublabel="Effective hours, after screen time"      value={weights.sleep?.seven_plus_hours   ?? 12} onChange={v => setW('sleep', 'seven_plus_hours', v)} />
+                <Stepper label="Wake-up"   sublabel={`Full by ${fixedWakeBy()}, or near your usual`}  value={weights.sleep?.wake_by_7          ?? 8}  onChange={v => setW('sleep', 'wake_by_7', v)} />
+              </div>
             </div>
-          </div>
 
-          <div>
-            <p className="section-label">Fasting</p>
-            <div className="group-list">
-              <Stepper label="Target hours"   sublabel="Full points at this length" value={weights.fasting?.target_hours ?? 16} onChange={v => setWeights(w => ({ ...w, fasting: { ...(w.fasting||{}), target_hours: v } }))} min={8} max={24} />
-              <Stepper label="Minimum hours"  sublabel="No points below this"       value={weights.fasting?.min_hours    ?? 12} onChange={v => setWeights(w => ({ ...w, fasting: { ...(w.fasting||{}), min_hours: v } }))}    min={4} max={20} />
-              <Stepper label="Max fasting points"                                   value={weights.fasting?.max_points   ?? 10} onChange={v => setWeights(w => ({ ...w, fasting: { ...(w.fasting||{}), max_points: v } }))}   max={20} />
+            <div>
+              <p className="section-label">Fasting</p>
+              <div className="group-list">
+                <Stepper label="Target hours"   sublabel="About 95% at this length, full 2 hours later" value={weights.fasting?.target_hours ?? 16} onChange={v => setWeights(w => ({ ...w, fasting: { ...(w.fasting||{}), target_hours: v } }))} min={8} max={24} />
+                <Stepper label="Minimum hours"  sublabel="No points below this"       value={weights.fasting?.min_hours    ?? 12} onChange={v => setWeights(w => ({ ...w, fasting: { ...(w.fasting||{}), min_hours: v } }))}    min={4} max={20} />
+                <Stepper label="Max fasting points"                                   value={weights.fasting?.max_points   ?? 10} onChange={v => setWeights(w => ({ ...w, fasting: { ...(w.fasting||{}), max_points: v } }))}   max={20} />
+              </div>
+              <p className="text-xs text-text-muted mt-2 px-1">Measured from yesterday's dinner to today's breakfast.</p>
             </div>
-            <p className="text-xs text-text-muted mt-2 px-1">Measured from yesterday's dinner to today's breakfast.</p>
-          </div>
 
-          <div>
-            <p className="section-label">Penalties</p>
-            <div className="group-list">
-              <Stepper label="Dinner after 9 PM"    value={Math.abs(weights.penalties?.dinner_after_9pm   ?? 5)} onChange={v => setWeights(w => ({ ...w, penalties: { ...w.penalties, dinner_after_9pm: -v } }))} />
-              <Stepper label="Sleep after midnight" value={Math.abs(weights.penalties?.sleep_after_midnight ?? 8)} onChange={v => setWeights(w => ({ ...w, penalties: { ...w.penalties, sleep_after_midnight: -v } }))} />
+            <div>
+              <p className="section-label">Penalty sizes</p>
+              <div className="group-list">
+                <Stepper label="Late dinner"      sublabel={`From ${fixedDinnerFrom()}, or past your limit`} value={Math.abs(weights.penalties?.dinner_after_9pm   ?? 5)} onChange={v => setWeights(w => ({ ...w, penalties: { ...w.penalties, dinner_after_9pm: -v } }))} />
+                <Stepper label="Very late night"  sublabel="After midnight, or well past your usual" value={Math.abs(weights.penalties?.sleep_after_midnight ?? 8)} onChange={v => setWeights(w => ({ ...w, penalties: { ...w.penalties, sleep_after_midnight: -v } }))} />
+              </div>
+              <p className="text-xs text-text-muted mt-2 px-1">Taken off the diet and sleep scores. Food points are set per food under Custom foods.</p>
             </div>
-            <p className="text-xs text-text-muted mt-2 px-1">Taken off the diet and sleep scores. Food points are set per food under Custom foods.</p>
-          </div>
-
-          <button onClick={() => { setWeights(DEFAULT_WEIGHTS); toast('Reset to defaults — save to apply') }}
-            className="btn-ghost w-full"><RotateCcw size={13} />Reset to defaults</button>
+          </ScoringRules>
         </div>
-        <SaveBtn />
       </div>
     )
 
@@ -1605,18 +1674,19 @@ export default function Settings() {
           <div className="card space-y-4">
             <p className="section-label">Times</p>
             <div className="grid grid-cols-2 gap-3">
-              <div><label className="text-xs font-semibold text-text-secondary block mb-1.5">Bedtime</label><input type="time" className="input" value={bedTime} onChange={e => setBedTime(e.target.value)} /></div>
+              <UsualTime label="Bedtime" value={bedTime} onChange={setBedTime} usual={usualTimes.bed} fallback={DEFAULT_TIMES.bed} note="30 min ahead" />
               {notificationMode !== 'quiet' && (
-                <div><label className="text-xs font-semibold text-text-secondary block mb-1.5">Dinner</label><input type="time" className="input" value={dinnerReminderTime} onChange={e => setDinnerReminderTime(e.target.value)} /></div>
+                <UsualTime label="Dinner" value={dinnerReminderTime} onChange={setDinnerReminderTime} usual={usualTimes.dinner} fallback={DEFAULT_TIMES.dinner} />
               )}
               {notificationMode === 'coach' && (
                 <>
-                  <div><label className="text-xs font-semibold text-text-secondary block mb-1.5">Wake up</label><input type="time" className="input" value={wakeTime} onChange={e => setWakeTime(e.target.value)} /></div>
+                  <UsualTime label="Wake up" value={wakeTime} onChange={setWakeTime} usual={usualTimes.wake} fallback={DEFAULT_TIMES.wake} />
                   <div><label className="text-xs font-semibold text-text-secondary block mb-1.5">Lunch</label><input type="time" className="input" value={lunchReminderTime} onChange={e => setLunchReminderTime(e.target.value)} /></div>
                   <div><label className="text-xs font-semibold text-text-secondary block mb-1.5">Log your day</label><input type="time" className="input" value={eveningLogTime} onChange={e => setEveningLogTime(e.target.value)} /></div>
                 </>
               )}
             </div>
+            <p className="text-xs text-text-muted">A time that follows your usual moves with you. Set one only if you want it fixed.</p>
           </div>
 
           <p className="text-xs text-text-muted">

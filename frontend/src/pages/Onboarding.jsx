@@ -81,7 +81,7 @@ const TUTORIAL_SLIDES = [
     bullets: [
       'Every day starts at 0 and builds to 100',
       'Diet, fasting, workout and sleep each add points',
-      'Late dinner and sleeping after midnight take points off',
+      'A late dinner or a very late night takes points off',
     ],
   },
   {

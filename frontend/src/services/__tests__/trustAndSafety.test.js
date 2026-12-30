@@ -30,11 +30,11 @@ describe('backups never carry AI keys', () => {
 describe('restoring onto a phone that was set up since', () => {
   it('drops the phone\'s dated rules when the backup has none, so they are not applied to history they never saw', () => {
     expect(staleRuleKeys([{ key: 'height_cm', value: '170' }]).sort())
-      .toEqual(['complete_days', 'energy_basis_history', 'personal_targets', 'recalc_undo'])
+      .toEqual(['complete_days', 'energy_basis_history', 'experiment', 'experiment_history', 'migration_v9_unpin_defaults', 'personal_targets', 'recalc_undo'])
   })
   it('keeps them when the backup carries its own, which then replace the phone\'s', () => {
     expect(staleRuleKeys([{ key: 'energy_basis_history', value: '[]' }, { key: 'personal_targets', value: '{}' }]).sort())
-      .toEqual(['complete_days', 'recalc_undo'])
+      .toEqual(['complete_days', 'experiment', 'experiment_history', 'migration_v9_unpin_defaults', 'recalc_undo'])
   })
 })
 

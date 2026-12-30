@@ -1,5 +1,6 @@
 import { believableHours } from './sleepGuard'
 import { bedShare, wakeShare, isLateForPerson, isLateForDinner } from './personalTargets'
+import { fixedBedShare, fixedWakeShare, FIXED } from './scoringRules'
 
 function parseHM(timeStr) {
   if (!timeStr) return [0, 0]
@@ -208,40 +209,41 @@ export function calcWorkoutScore(workout, weights) {
 // `personal` (see personalTargets.js) adds a second way to earn the timing points: being
 // regular, near the person's own usual times. The better of the two counts, so it can
 // only add. A night longer than 14 hours is not believed and earns no duration points.
-export function calcSleepScore(sleep, weights, personal = null) {
-  if (!sleep) return 0
+//
+// The three parts are worked out one at a time so the Scoring rules screen can say what last
+// night earned under each rule. calcSleepScore is their sum, capped.
+export function sleepBreakdown(sleep, weights, personal = null) {
+  const out = { bed: 0, hours: 0, wake: 0, effectiveHours: null }
+  if (!sleep) return out
   const w = weights.sleep || {}
-  let score = 0
 
-  let bedPts = 0
   if (sleep.sleep_time) {
     const [h, m] = parseHM(sleep.sleep_time)
-    if (h === 22 || (h === 23 && m <= 30)) bedPts = w.sleep_before_1130 || 0
-    else if (h === 23)                      bedPts = (w.sleep_before_1130 || 0) * 0.5
-    // after midnight → 0 pts (penalty applied separately)
-    bedPts = Math.max(bedPts, (w.sleep_before_1130 || 0) * bedShare(sleep.sleep_time, personal?.window))
+    const fixed = fixedBedShare(h * 60 + m)
+    const mine = bedShare(sleep.sleep_time, personal?.window, personal?.bedV2)
+    out.bed = (w.sleep_before_1130 || 0) * Math.max(fixed, mine)
   }
-  score += bedPts
 
   const screenOff = sleep.screen_time_hours || 0
   const nightHours = believableHours(sleep.sleep_hours)
   const effective = Math.max(0, nightHours - screenOff)
   const hrs = effective > 0 ? effective : nightHours
-  if (hrs >= 7)      score += w.seven_plus_hours || 0
-  else if (hrs >= 6) score += (w.seven_plus_hours || 0) * 0.5
-  else if (hrs >= 5) score += (w.seven_plus_hours || 0) * 0.2
+  out.effectiveHours = hrs
+  if (hrs >= 7)      out.hours = w.seven_plus_hours || 0
+  else if (hrs >= 6) out.hours = (w.seven_plus_hours || 0) * 0.5
+  else if (hrs >= 5) out.hours = (w.seven_plus_hours || 0) * 0.2
 
   if (sleep.wake_time) {
     const [h, m] = parseHM(sleep.wake_time)
-    let wakePts = 0
-    if (h < 8)                   wakePts = w.wake_by_7 || 0  // before 8:00 AM → full
-    else if (h === 8 && m === 0) wakePts = w.wake_by_7 || 0  // exactly 8:00 → full
-    else if (h === 8)            wakePts = (w.wake_by_7 || 0) * 0.5  // 8:01–8:59 → half
-    else if (h === 9 && m === 0) wakePts = (w.wake_by_7 || 0) * 0.25 // 9:00 → quarter
-    // after 9 AM → 0 pts, no deduction
-    score += Math.max(wakePts, (w.wake_by_7 || 0) * wakeShare(sleep.wake_time, personal?.window))
+    out.wake = (w.wake_by_7 || 0) * Math.max(fixedWakeShare(h * 60 + m), wakeShare(sleep.wake_time, personal?.window))
   }
-  return Math.min(score, weights.sleep_max || 30)
+  return out
+}
+
+export function calcSleepScore(sleep, weights, personal = null) {
+  if (!sleep) return 0
+  const { bed, hours, wake } = sleepBreakdown(sleep, weights, personal)
+  return Math.min(bed + hours + wake, weights.sleep_max || 30)
 }
 
 // The after-midnight penalty, or 0. With a personal window it applies only to a night
@@ -250,7 +252,7 @@ export function sleepPenaltyFor(sleep, weights, personal = null) {
   const p = weights.penalties || {}
   if (!sleep?.sleep_time) return 0
   const [h] = parseHM(sleep.sleep_time)
-  if (h > 5) return 0
+  if (h * 60 >= FIXED.LATE_NIGHT_TO) return 0
   if (personal?.window && !isLateForPerson(sleep.sleep_time, personal.window)) return 0
   return p.sleep_after_midnight || 0
 }

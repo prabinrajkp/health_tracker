@@ -44,9 +44,14 @@ describe('offering a rest day', () => {
 describe('reminders that follow the person', () => {
   it('asks only when four in five went unanswered over enough reminders', () => {
     expect(reminderReview({ rates: { bedtime: { sent: 12, ignored: 11, share: 11 / 12 } }, usual: { bed: 24 * 60 + 30 }, times: { bed: 23 * 60 } }))
-      .toMatchObject({ trigger: 'bedtime', suggestMin: 30, nowMin: 23 * 60 })
+      .toMatchObject({ trigger: 'bedtime', suggestMin: 0, nowMin: 23 * 60 })   // half an hour before the usual 00:30
     expect(reminderReview({ rates: { bedtime: { sent: 12, ignored: 6, share: 0.5 } } })).toBeNull()
     expect(reminderReview({ rates: { bedtime: { sent: 4, ignored: 4, share: 1 } } })).toBeNull()
+  })
+  it('uses the time the reminder really fires at, and is already at the habit when it follows the usual', () => {
+    const rates = { bedtime: { sent: 12, ignored: 11, share: 11 / 12 } }
+    // following the usual 00:30, the reminder fires at midnight: nothing to move
+    expect(reminderReview({ rates, usual: { bed: 24 * 60 + 30 }, times: { bed: 24 * 60 + 30, bedReminder: 24 * 60 } }).suggestMin).toBeNull()
   })
   it('stays quiet while snoozed, and offers only to stop when the time is already the habit', () => {
     const rates = { dinner: { sent: 10, ignored: 9, share: 0.9 } }

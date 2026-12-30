@@ -14,7 +14,9 @@ import { buildReality, detectPlateau, causesFor, WINDOW_DAYS } from './realityCh
 import { suggestActivity } from './activityLevel'
 import { recalcPlan, rebaseConfig } from './recalc'
 import { basisOn, basisHistory, withBasisEntry } from './energyBasis'
-import { personalOn, WINDOW_LOOKBACK, enableTargets, disableTargets, withDinnerStart } from './personalTargets'
+import { personalOn, WINDOW_LOOKBACK, enableTargets, disableTargets, withDinnerStart, ensureBedRule } from './personalTargets'
+import { weightsFromConfig } from './scoreMeta'
+import { DEFAULT_BY_KEY, UNPIN_FLAG, pinnedDefaultKeys } from './reminderDefaults'
 import { forecastWeight } from './weightForecast'
 import { resolveWaterGoal, mealDrinks } from './hydration'
 import { toSickSet, activeDates, findMissedDays } from './sickDays'
@@ -34,7 +36,9 @@ const today = () => format(new Date(), 'yyyy-MM-dd')
 async function getWeights() {
   await seedDefaults()
   const row = await db.tracker_config.get('score_weights')
-  try { return row ? JSON.parse(row.value) : DEFAULT_WEIGHTS } catch { return DEFAULT_WEIGHTS }
+  // The same merge with the defaults that every screen uses, so the engine never scores with
+  // points the screens do not show (a saved set missing a group used to score that group as zero)
+  return weightsFromConfig({ score_weights: row?.value })
 }
 
 async function getCustomMealOptions() {
@@ -613,6 +617,26 @@ export async function disablePersonalTargets() {
   if (!config.personal_targets) return null
   await saveConfig({ key: 'personal_targets', value: disableTargets(config, today()) })
   return recomputeScore(today())
+}
+
+// Run at every launch and after a restore; each step does nothing when there is nothing to do.
+//  1. A reminder time equal to its default was never chosen (Save wrote it): clear it once, so the
+//     reminder follows the person's usual time again. The flag is part of the backup: a backup made
+//     before this clean-up lacks it, so restoring one runs the clean-up again.
+//  2. The dated bedtime rule starts today for a personal-rules period made before it.
+export async function runLaunchRules() {
+  const flag = await db.tracker_config.get(UNPIN_FLAG)
+  const rows = flag ? [] : await db.tracker_config.bulkGet(Object.keys(DEFAULT_BY_KEY))
+  const unpinned = pinnedDefaultKeys(rows, flag)
+  if (unpinned.length) await db.tracker_config.bulkDelete(unpinned)
+  if (!flag) await db.tracker_config.put({ key: UNPIN_FLAG, value: 'done', description: 'Default reminder times cleared once', updated_at: new Date().toISOString() })
+  const row = await db.tracker_config.get('personal_targets')
+  const next = ensureBedRule(row?.value, today())
+  if (next) {
+    await saveConfig({ key: 'personal_targets', value: next })
+    await recomputeScore(today())
+  }
+  return { unpinned, bedRule: !!next }
 }
 
 // Gives the stepping dinner target its start once enough dinners are logged

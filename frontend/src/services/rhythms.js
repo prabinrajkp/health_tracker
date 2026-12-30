@@ -100,8 +100,9 @@ const REVIEW_DAYS = 14
 export function reminderReview({ rates = {}, usual = {}, times = {}, snoozed = {} }) {
   const out = []
   const names = { bedtime: 'Bedtime', dinner: 'Dinner' }
-  const habit = { bedtime: usual.bed != null ? usual.bed % 1440 : null, dinner: usual.dinner != null ? Math.max(usual.dinner - 30, 17 * 60) : null }
-  const now = { bedtime: times.bed != null ? times.bed % 1440 : null, dinner: times.dinner }
+  // Both reminders follow the usual time and fire half an hour ahead of it
+  const habit = { bedtime: usual.bed != null ? (usual.bed - 30) % 1440 : null, dinner: usual.dinner != null ? Math.max(usual.dinner - 30, 17 * 60) : null }
+  const now = { bedtime: (times.bedReminder ?? times.bed) != null ? (times.bedReminder ?? times.bed) % 1440 : null, dinner: times.dinner }
   for (const trigger of ['bedtime', 'dinner']) {
     const r = rates[trigger]
     if (!r || r.sent < REVIEW_MIN_SENT || r.share < REVIEW_IGNORE_SHARE || snoozed[trigger]) continue
