@@ -2,6 +2,30 @@
 
 All notable changes to this project are documented here.
 
+## [v4.45] — 2026-12-30
+
+Experiments within reach: a sheet on Today, a button on the notification, and plans taken from your own past. See `docs/experiments_within_reach_plan.md`.
+
+### Added
+- **An Experiment sheet on Today** — one tap opens it from a slim strip under the Next card, from a notification, or by itself once on a habit day (with an off switch, never on a normal day). It says what today asks, why that time, and does the thing: "Starting dinner now" stamps your dinner time, a walk is logged in one tap, "Start sleep timer now" starts the timer. Your logs still decide whether the day counts; the sheet only makes it quicker
+- **A last-call button on the notification** — on a habit day, a heads-up at the hour you usually open the app, then a last call before the cutoff only if you have not started. The last call has a button (Starting dinner now, I walked 20 min, or Start sleep timer) that works with the app closed and is applied, with the time of your tap, the next time you open the app. Both reminders are booked for habit days only, never in quiet mode, and the usual dinner or bedtime reminder steps aside that day. The last call is an exact alarm and says nothing if it would arrive after the cutoff. A short note on the day the result is ready, unless a pair was set aside or a sick day fell in the test
+- **Plans from your own past** — the cutoff, the heads-up hour and the walk length come from your last 28 days (a quarter hour, rounded up, one you have already reached on some days). Each test says what your logs already hint at, how often you reach that time, and what four weeks can show for you: Likely, Possible or Unlikely. Tests marked Unlikely sit under "Try anyway", with the number beside them
+- **Time off that keeps the result honest** — "Not today" counts the day as not done and keeps the pair in; "Away on some days?" sets up to three pairs aside ahead of time (only pairs that have not started, so the coin cannot play a part), and a spare pair takes each place
+- **The result in a sheet** — the finished test opens on Today, with a suggested next step and Keep it or Drop it
+- **A Today question offering a test** once you have a month of logs and at least one fair offer (put off for 30 days with Not now)
+- **Free AI model, for small checked choices only** — it may break a tie between two nearly equal tests, reword the heads-up and suggest what to try next, from a closed list. Anything it returns that is not on the list, or contains a number it was not given, is dropped for the rule's answer. Off unless AI nudges are on; 3 calls a day; shown as "Experiments" under AI usage
+
+### Changed
+- **Reminders now arrive on the minute** — the app declares Android's exact-alarm permission (nothing to approve), which the last call needs to beat its cutoff; the other reminders use it too
+- **The experiment row left the Next card** for its own strip, so a question above can never hide it
+- **The result card's "a test this size finds differences of about X"** now allows for the habit also happening on normal days, so it is larger when that is true, and the Patterns offers are ranked by your own signal
+- **Dinner time is read from the time you saved first**, then the first dinner item, so a stamped "starting dinner" counts the same as a logged meal. A stamp more than an hour before the first dinner you actually log is treated as a tap made too early
+
+### Fixed
+- **The Move tile on Today said "Not yet" after a walk** with no step count; it now says Walked (or Workout)
+
+---
+
 ## [v4.44] — 2026-12-30
 
 Experiments that test one habit against your own logs, and a Scoring rules screen that says what each rule pays you. See `docs/personal_experiments_plan.md` and `docs/scoring_rules_screen_plan.md`.

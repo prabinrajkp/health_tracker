@@ -16,6 +16,7 @@ const all = {
   restOffer: { sickDays: 8 },
   waterAsk: { logged: 3 },
   drift: { kind: 'gym' },
+  experimentOffer: { key: 'early_dinner' },
 }
 
 describe('one question at a time', () => {
@@ -30,7 +31,7 @@ describe('one question at a time', () => {
     for (let i = 0; i < PROMPT_ORDER.length; i++) {
       const p = choosePrompt(c, TODAY, none)
       seen.push(p.id)
-      c = { ...c, [{ parked_sleep: 'parked', partial_day: 'partialDay', experiment_result: 'experimentResult', recalc: 'check', correction: 'correction', personal: 'personalOffer', reminder: 'reminder', rest_offer: 'restOffer', water: 'waterAsk', drift: 'drift' }[p.id]]: null }
+      c = { ...c, [{ parked_sleep: 'parked', partial_day: 'partialDay', experiment_result: 'experimentResult', recalc: 'check', correction: 'correction', personal: 'personalOffer', reminder: 'reminder', rest_offer: 'restOffer', water: 'waterAsk', drift: 'drift', experiment_offer: 'experimentOffer' }[p.id]]: null }
     }
     expect(seen).toEqual(PROMPT_ORDER)
     expect(choosePrompt(c, TODAY, none)).toBeNull()

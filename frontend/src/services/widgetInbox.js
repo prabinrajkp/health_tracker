@@ -10,6 +10,7 @@ import { format } from 'date-fns'
 import db from './db'
 import { addWaterEntry, removeWaterEntry, saveWeightEntry } from './localStore'
 import { startSleepTimer, stopSleepTimer, getSleepTimerStart, hhmm } from './sleepTimer'
+import { applyExperimentItem } from './experimentStore'
 import { runWidgetTask, publishNow, Widgets } from './widgetData'
 
 const APPLIED_KEY = 'widget_inbox_applied'
@@ -28,7 +29,7 @@ export function pendingItems(items = [], applied = new Set()) {
 
 // Returns whether the item changed anything. An item from a newer version of the
 // widget is skipped, not fatal.
-const STORE = { addWaterEntry, removeWaterEntry, saveWeightEntry, startSleepTimer, stopSleepTimer, getSleepTimerStart }
+const STORE = { addWaterEntry, removeWaterEntry, saveWeightEntry, startSleepTimer, stopSleepTimer, getSleepTimerStart, applyExperimentItem }
 
 export async function applyItem(item, store = STORE) {
   const at = Number(item.at) || Date.now()
@@ -58,6 +59,10 @@ export async function applyItem(item, store = STORE) {
       await store.saveWeightEntry({ date: item.date, weight_kg: kg })
       return true
     }
+    // A button on an experiment's last call, tapped with the app closed: the same writes the sheet makes
+    case 'exp_dinner':
+    case 'exp_walk':
+      return store.applyExperimentItem ? store.applyExperimentItem(item) : false
     default:
       return false
   }

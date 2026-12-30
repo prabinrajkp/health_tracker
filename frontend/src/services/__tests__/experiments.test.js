@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import {
   rng, makeSchedule, roleOn, lastDay, pairStates, progressOf, evaluate, analysePairs, signFlipP, tCritical,
-  stopEarly, offersFor, newExperiment, parseExperiment, todayView, habitReminder, fmtSize, fmtValue,
+  stopEarly, offersFor, newExperiment, parseExperiment, todayView, habitReminders, fmtSize, fmtValue,
+  canSetAside, withAway, withoutAway, withDeclined, awayLeft, shouldAutoOpen, readyDate, MAX_AWAY,
   PAIRS_NEEDED, PAIRS_TOTAL, MIN_PAIRS, shift, lcFirst,
 } from '../experiments'
 
@@ -354,11 +355,46 @@ describe('storage and the day', () => {
     expect(todayView(e, raw, '2026-10-01')).toBeNull()
   })
 
-  it('reminds only on habit days, an hour before the cutoff', () => {
+  it('reminds only on habit days: a heads-up for planning, then a last call before the cutoff', () => {
     const e = exp()
-    const s = makeSchedule(e.seed, e.start)
-    expect(habitReminder(e, s[4].normalDay)).toBeNull()
-    expect(habitReminder(e, s[4].habitDay)).toMatchObject({ pref: 20 * 60 + 15, text: 'Dinner by 9:15 PM' })
+    const sc = makeSchedule(e.seed, e.start)
+    expect(habitReminders(e, sc[4].normalDay)).toEqual([])
+    const r = habitReminders(e, sc[4].habitDay)
+    expect(r.map(x => x.kind)).toEqual(['heads_up', 'last_call'])
+    expect(r[1]).toMatchObject({ pref: 21 * 60 + 15 - 55, title: 'Dinner by 9:15 PM', action: { type: 'exp_dinner' } })
+    expect(r[0].pref).toBeLessThanOrEqual(r[1].pref - 90)
+  })
+
+  it('takes the heads-up hour and the counts from the stored plan', () => {
+    const e = exp({ plan: { headsUpMin: 12 * 60 + 30, hits: 5, n: 28 } })
+    const r = habitReminders(e, makeSchedule(e.seed, e.start)[2].habitDay)
+    expect(r[0].pref).toBe(12 * 60 + 30)
+    expect(r[0].body).toMatch(/5 of your last 28 days/)
+    expect(r[0].facts).toEqual({ cutoff_label: '9:15 PM', hit_days: 5, window_days: 28 })
+  })
+
+  it('drops a heads-up that would come too close to the last call', () => {
+    const e = exp({ plan: { headsUpMin: 20 * 60 } })
+    expect(habitReminders(e, makeSchedule(e.seed, e.start)[1].habitDay).map(x => x.kind)).toEqual(['last_call'])
+  })
+
+  it('is silent after "not today" and when reminders are off', () => {
+    const e = exp(), d = makeSchedule(e.seed, e.start)[3].habitDay
+    expect(habitReminders(withDeclined(e, d), d)).toEqual([])
+    expect(habitReminders({ ...e, reminders: false }, d)).toEqual([])
+  })
+
+  it('gives each test its own last call and button', () => {
+    const night = exp({ key: 'early_night', cutoffMin: 24 * 60 })
+    const nr = habitReminders(night, makeSchedule(night.seed, night.start)[0].habitDay)
+    expect(nr.at(-1)).toMatchObject({ pref: 24 * 60 - 45, action: { type: 'sleep_start' } })
+    const walk = exp({ key: 'dinner_walk', cutoffMin: null, plan: { walkMinutes: 20, usualDinnerMin: 21 * 60 + 30, walkUntilMin: 23 * 60 } })
+    const wr = habitReminders(walk, makeSchedule(walk.seed, walk.start)[0].habitDay)
+    expect(wr.at(-1)).toMatchObject({ pref: 22 * 60 + 30 - 0, action: { type: 'exp_walk', minutes: 20 } })
+  })
+
+  it('knows when the result can first be ready', () => {
+    expect(readyDate(exp())).toBe(shift(exp().start, 29))
   })
 
   it('words sizes plainly', () => {
@@ -371,5 +407,152 @@ describe('storage and the day', () => {
 
   it('has a sensible floor on pairs', () => {
     expect(MIN_PAIRS).toBeGreaterThanOrEqual(6)
+  })
+})
+
+describe('time off', () => {
+  const e = exp({ start: '2026-11-10' })
+  const sc = makeSchedule(e.seed, e.start)
+
+  it('lets a date be set aside only before its pair starts', () => {
+    expect(canSetAside(e, sc[5].days[0], sc[5].days[0]).why).toBe('started')           // on the first day of the pair
+    expect(canSetAside(e, sc[5].days[1], sc[5].days[0])).toMatchObject({ ok: false, why: 'started' })
+    expect(canSetAside(e, sc[5].days[1], shift(sc[5].days[0], -1))).toEqual({ ok: true })
+    expect(canSetAside(e, '2026-01-01', '2026-01-01').why).toBe('outside')
+  })
+
+  it('stops at three pairs, and a pair already set aside does not count twice', () => {
+    let x = e
+    for (const i of [6, 7, 8]) x = withAway(x, sc[i].days[0], '2026-11-01')
+    expect(awayLeft(x)).toBe(0)
+    expect(MAX_AWAY).toBe(3)
+    expect(withAway(x, sc[9].days[0], '2026-11-01')).toBeNull()
+    expect(withAway(x, sc[7].days[1], '2026-11-01')).not.toBeNull()
+    expect(withoutAway(x, sc[6].days[0]).away).not.toContain(sc[6].days[1])
+    expect(withAway(e, sc[6].days[0], '2026-11-01').away).toEqual([sc[6].days[1]])
+  })
+
+  it('loses a pair set aside ahead, like a sick day, and a spare takes its place', () => {
+    const away = withAway(e, sc[2].days[0], '2026-11-01')
+    const raw = logs({ from: '2026-11-01', to: '2026-12-31' })
+    expect(pairStates(away, raw, '2026-12-31')[2].state).toBe('lost')
+    expect(pairStates(e, raw, '2026-12-31')[2].state).toBe('usable')
+    expect(evaluate(away, raw, '2026-12-31').usable).toHaveLength(16)
+  })
+
+  it('does not change what was done: "not today" only closes the reminders', () => {
+    const d = sc[1].habitDay
+    const raw = logs({ from: '2026-11-01', to: '2026-12-31', dinner: () => '21:00' })
+    const declined = withDeclined(e, d)
+    expect(declined.declined).toEqual([d])
+    expect(pairStates(declined, raw, '2026-12-31')[1].habitDone).toBe(true)
+    expect(todayView(declined, raw, d, 20 * 60).declined).toBe(true)
+  })
+})
+
+describe('the view of today', () => {
+  const e = exp({ start: '2026-11-10' })
+  const sc = makeSchedule(e.seed, e.start)
+  const day = sc[3].habitDay
+  const noDinner = logs({ from: '2026-11-01', to: '2026-12-31', dinner: () => '23:30' })
+
+  it('says how long is left before the cutoff, and when it has passed', () => {
+    const open = todayView(e, { diets: [], workouts: [], sleeps: [] }, day, 20 * 60 + 20)
+    expect(open).toMatchObject({ role: 'habit', phase: 'open', left: 55, done: null })
+    expect(todayView(e, { diets: [], workouts: [], sleeps: [] }, day, 22 * 60).phase).toBe('past')
+  })
+
+  it('is done once dinner started by the cutoff', () => {
+    const raw = { diets: [{ date: day, meal_times: { dinner: '21:00' }, meal_items: [] }], workouts: [], sleeps: [] }
+    expect(todayView(e, raw, day, 21 * 60 + 5)).toMatchObject({ done: true, phase: 'done' })
+  })
+
+  it('reads a hand-edited dinner time before the first item', () => {
+    const raw = { diets: [{ date: day, meal_times: { dinner: '20:45' }, meal_items: [{ mealType: 'dinner', time: '21:40', label: 'x' }] }], workouts: [], sleeps: [] }
+    expect(todayView(e, raw, day, 22 * 60)).toMatchObject({ done: true })
+  })
+
+  it('sees an earlier night from the sleep timer started tonight', () => {
+    const night = exp({ key: 'early_night', cutoffMin: 24 * 60, start: '2026-11-10' })
+    const d = makeSchedule(night.seed, night.start)[3].habitDay
+    const started = new Date(`${d}T23:30:00`).getTime()
+    expect(todayView(night, { diets: [], workouts: [], sleeps: [] }, d, 23 * 60 + 35, started).done).toBe(true)
+    expect(todayView(night, { diets: [], workouts: [], sleeps: [] }, d, 23 * 60 + 35, null).done).toBeNull()
+  })
+
+  it('has no cutoff for the walk, only an evening window', () => {
+    const walk = exp({ key: 'dinner_walk', cutoffMin: null, start: '2026-11-10', plan: { walkUntilMin: 22 * 60 } })
+    const d = makeSchedule(walk.seed, walk.start)[3].habitDay
+    expect(todayView(walk, { diets: [], workouts: [], sleeps: [] }, d, 20 * 60)).toMatchObject({ phase: 'open', left: null })
+    expect(todayView(walk, { diets: [], workouts: [], sleeps: [] }, d, 22 * 60 + 30).phase).toBe('past')
+  })
+
+  void noDinner
+})
+
+describe('when the sheet opens by itself', () => {
+  const e = exp({ start: '2026-11-10', plan: { headsUpMin: 13 * 60 + 30 } })
+  const view = { role: 'habit', done: false, declined: false, phase: 'open' }
+  const ok = { view, nowMin: 14 * 60, exp: e }
+
+  it('opens once a habit day has begun, and not before the heads-up hour', () => {
+    expect(shouldAutoOpen(ok)).toBe(true)
+    expect(shouldAutoOpen({ ...ok, nowMin: 9 * 60 })).toBe(false)
+  })
+  it('never on a normal day, when done, declined, past the cutoff or already shown', () => {
+    expect(shouldAutoOpen({ ...ok, view: { ...view, role: 'normal' } })).toBe(false)
+    expect(shouldAutoOpen({ ...ok, view: { ...view, done: true } })).toBe(false)
+    expect(shouldAutoOpen({ ...ok, view: { ...view, declined: true } })).toBe(false)
+    expect(shouldAutoOpen({ ...ok, view: { ...view, phase: 'past' } })).toBe(false)
+    expect(shouldAutoOpen({ ...ok, shownToday: true })).toBe(false)
+  })
+  it('respects the off switch and never opens over another sheet', () => {
+    expect(shouldAutoOpen({ ...ok, exp: { ...e, popup: false } })).toBe(false)
+    expect(shouldAutoOpen({ ...ok, sheetOpen: true })).toBe(false)
+    expect(shouldAutoOpen({ ...ok, view: null })).toBe(false)
+  })
+})
+
+describe('the smallest difference a test can show', () => {
+  it('is larger when the habit is not done every habit day, or slips into normal days', () => {
+    const mk = (habitDone, normalDone) => Array.from({ length: 14 }, (_, i) => ({ habitDay: `h${i}`, normalDay: `n${i}`, habit: 7 + (i % 3) * 0.3, normal: 7 + ((i + 1) % 3) * 0.3, habitDone, normalDone }))
+    const clean = analysePairs(mk(true, false), 'early_dinner')
+    const slipping = analysePairs([...mk(true, false).slice(0, 7), ...mk(true, true).slice(7)], 'early_dinner')
+    expect(clean.detectable).toBeCloseTo(clean.detectableOnPaper, 6)
+    expect(slipping.detectable).toBeGreaterThan(slipping.detectableOnPaper * 1.5)
+  })
+})
+
+describe('how long a last call is still worth showing', () => {
+  it('ends it shortly before the cutoff, or at the end of the walk window', () => {
+    for (const [e, pick] of [
+      [exp({ key: 'early_dinner' }), (r) => r.cutoffMin - 5],
+      [exp({ key: 'early_night', cutoffMin: 24 * 60 + 15 }), (r) => r.cutoffMin - 5],
+      [exp({ key: 'dinner_walk', cutoffMin: null, plan: { usualDinnerMin: 21 * 60, walkMinutes: 20, walkUntilMin: 23 * 60 } }), () => 23 * 60],
+    ]) {
+      const day = makeSchedule(e.seed, e.start)[1].habitDay
+      const last = habitReminders(e, day).find(r => r.kind === 'last_call')
+      expect(last.lateMin).toBe(pick(e))
+      expect(last.lateMin).toBeGreaterThan(last.pref + 10)   // later than the latest the call is placed
+    }
+  })
+})
+
+describe('an experiment saved by the version before', () => {
+  // v4.44 stored no plan, no away or declined days, and no reminder or popup switches
+  const old = JSON.stringify({ v: 2, key: 'early_dinner', seed: 1173645472, cutoffMin: 1305, guess: 'better', start: '2026-12-20', startedAt: '2026-12-19T10:00:00Z' })
+  it('still loads, and every new field falls back to a working default', () => {
+    const e = parseExperiment(old)
+    expect(e).not.toBeNull()
+    expect(awayLeft(e)).toBe(MAX_AWAY)
+    const empty = { diets: [], workouts: [], sleeps: [] }
+    const day = makeSchedule(e.seed, e.start)[0].habitDay
+    const view = todayView(e, empty, day, 10 * 60)
+    expect(view).toMatchObject({ role: 'habit', phase: 'open', declined: false })
+    const rem = habitReminders(e, day)
+    expect(rem.length).toBeGreaterThan(0)
+    expect(rem.some(r => r.kind === 'last_call' && r.action)).toBe(true)
+    expect(shouldAutoOpen({ view, nowMin: 14 * 60, exp: e, shownToday: false, sheetOpen: false })).toBe(true)
+    expect(canSetAside(e, shift(e.start, 20), shift(e.start, 3)).ok).toBe(true)
   })
 })

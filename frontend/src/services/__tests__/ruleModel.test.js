@@ -108,6 +108,19 @@ describe('reading a dinner the way the score does', () => {
     expect(dinnerStartOf({ dinner_time: '19:45' })).toBe('19:45')
     expect(dinnerStartOf(null)).toBeNull()
   })
+  it('lets a real dinner log override a "starting dinner" tap made far too early', () => {
+    const item = (time) => ({ mealType: 'dinner', time })
+    // tapped at 15:08, ate at 22:30: the stamp was a mistake
+    expect(dinnerStartOf({ meal_times: { dinner: '15:08' }, dinner_time: '15:08', dinner_stamp: '15:08', meal_items: [item('22:30')] })).toBe('22:30')
+    // tapped at 21:00, the first item logged at 21:20: the stamp is the start of dinner
+    expect(dinnerStartOf({ meal_times: { dinner: '21:00' }, dinner_time: '21:00', dinner_stamp: '21:00', meal_items: [item('21:20')] })).toBe('21:00')
+    // the same early time typed in by hand carries no stamp, so it is left alone
+    expect(dinnerStartOf({ meal_times: { dinner: '15:08' }, dinner_time: '15:08', meal_items: [item('22:30')] })).toBe('15:08')
+    // a stamp that was later edited is no longer a stamp
+    expect(dinnerStartOf({ meal_times: { dinner: '21:30' }, dinner_time: '21:30', dinner_stamp: '15:08', meal_items: [item('22:45')] })).toBe('21:30')
+    // a stamp with no meal logged yet stands
+    expect(dinnerStartOf({ meal_times: { dinner: '20:50' }, dinner_time: '20:50', dinner_stamp: '20:50', meal_items: [] })).toBe('20:50')
+  })
 
   it('has no limit on a day without a stepping target', () => {
     expect(dinnerLimitOn({}, '2026-12-30')).toBeNull()

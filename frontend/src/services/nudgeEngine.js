@@ -6,7 +6,7 @@
 import { addDays, format, startOfDay } from 'date-fns'
 import { fmtClock } from './nudgeTime'
 import { IF_THEN_OPTIONS } from './ifThen'
-import { habitReminder, roleOn, KINDS as EXPERIMENT_KINDS } from './experiments'
+import { habitReminders, roleOn, readyDate, KINDS as EXPERIMENT_KINDS } from './experiments'
 import { fixedBedTo } from './scoringRules'
 
 // Bedtime and dinner are promises the mode makes, so they sit outside the nudge budget
@@ -28,7 +28,15 @@ export const CHANNELS = { reminders: 'hq_reminders', nudges: 'hq_nudges', summar
 // The date a booking `day` days ahead falls on, and whether it is a dinner-experiment habit day.
 // On such a day the usual dinner reminder would only get in the way: it can fire after the cutoff.
 const dayStrOf = (f, day) => format(addDays(startOfDay(f.now), day), 'yyyy-MM-dd')
-const habitDinnerDay = (f, day) => f.experiment?.key === 'early_dinner' && roleOn(f.experiment, dayStrOf(f, day)) === 'habit'
+const habitDay = (f, day, key) => {
+  const e = f.experiment
+  if (!e || e.key !== key || e.reminders === false) return false
+  const date = dayStrOf(f, day)
+  return roleOn(e, date) === 'habit' && !(e.declined || []).includes(date)
+}
+const habitDinnerDay = (f, day) => habitDay(f, day, 'early_dinner')
+// On an early-night habit day the usual bedtime reminder would only crowd the last call
+const habitBedDay = (f, day) => habitDay(f, day, 'early_night')
 
 const pct = (value, of) => (of > 0 ? value / of : 0)
 const signed = (n) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(n)}`
@@ -63,7 +71,7 @@ function tipFor(section, f) {
 function anchorsFor(f, day) {
   if (!f.anchorsOn) return []
   const out = []
-  const skipBed = day === 0 && f.timerRunning
+  const skipBed = (day === 0 && f.timerRunning) || habitBedDay(f, day)
   if (!skipBed) {
     out.push({
       trigger: 'bedtime', pref: f.times.bedReminder ?? f.times.bed, channel: CHANNELS.reminders, route: '/', fixed: true,
@@ -148,22 +156,37 @@ function nudgesFor(f, day, ctx) {
     })
   }
 
-  // A habit day in a running experiment, on that day only. Nudges are booked ahead, so the day
-  // is looked up from the coin and not from today's facts. Plain words, never reworded by the AI.
-  const habit = habitReminder(f.experiment, dayStrOf(f, day), usual.dinner)
-  const habitDone = today && f.experiment && (
-    (f.experiment.key === 'early_dinner' && logged.dinner) || (f.experiment.key === 'dinner_walk' && logged.walk) ||
-    (f.experiment.key === 'early_night' && f.timerRunning))
-  if (habit && !habitDone) {
+  // A habit day in a running experiment, on that day only. Nudges are booked ahead, so the day is looked up
+  // from the coin and not from today's facts. A heads-up for planning (which the AI may word, with the facts
+  // checked) and a last call for doing, which carries a button. The last call is dropped once the habit is logged.
+  const dateStr = dayStrOf(f, day)
+  const e = f.experiment
+  const habitDone = today && e && (
+    (e.key === 'early_dinner' && logged.dinner) || (e.key === 'dinner_walk' && logged.walk) ||
+    (e.key === 'early_night' && f.timerRunning))
+  const reminders = habitReminders(e, dateStr)
+  for (const r of reminders) {
+    if (r.kind === 'last_call' && habitDone) continue
+    const isHeadsUp = r.kind === 'heads_up'
     add({
-      trigger: 'if_then', detail: 'experiment', pref: habit.pref, window: windowFor(habit.pref, 30, 60), stake: 100, ai: false, route: habit.route,
-      title: 'Habit day', body: `${habit.text}.`,
-      why: 'Today is a habit day in your experiment',
+      trigger: 'if_then', detail: 'experiment', kind: r.kind, pref: r.pref, window: r.window, stake: 100, ai: isHeadsUp, route: r.route,
+      title: r.title, body: r.body, action: r.action ? { ...r.action, lateMin: r.lateMin } : null,
+      why: isHeadsUp ? 'Today is a habit day in your experiment, and this is the hour you usually use the app' : 'Today is a habit day in your experiment, and the habit has not started',
+      purpose: isHeadsUp ? 'Tell them today is a habit day in their experiment and what the cutoff is, gently and in one sentence' : undefined,
+      facts: r.facts || {},
+    })
+  }
+  // The result, on the morning it can first be ready, unless days were set aside (then the date moves)
+  if (e && e.reminders !== false && dateStr === readyDate(e) && !(e.away || []).length && !f.experimentLost) {
+    const at = e.plan?.headsUpMin ?? 9 * 60 + 30
+    add({
+      trigger: 'if_then', detail: 'experiment', kind: 'result', pref: at, window: [at - 30, at + 90], stake: 100, ai: false, route: '/?experiment=1',
+      title: 'Your experiment has finished', body: 'See what your own days said.', why: 'A four-week experiment has run its course',
     })
   }
 
   // The plan they picked for the week, quoted back at the moment it applies
-  if (f.ifThen && !habit) {
+  if (f.ifThen && !reminders.length) {
     const meta = IF_THEN_OPTIONS[f.ifThen.cost]
     add({
       trigger: 'if_then', pref: meta.pref, window: windowFor(meta.pref, 30, 60), stake: 6, route: meta.route,
@@ -317,17 +340,22 @@ function nudgesFor(f, day, ctx) {
 }
 
 // ── Placing ──────────────────────────────────────────────────────────────────
+// A habit-day reminder of an experiment is the test's own message: it may sit near the bedtime reminder or a wrap,
+// only not on top of one, and a late last call is not hidden by the person's usual quiet hours at night.
+const EXPERIMENT_GAP_MS = 20 * 60 * 1000
 function place(candidate, f, day, taken, nowMs) {
+  const experiment = candidate.detail === 'experiment'
+  const gap = experiment ? EXPERIMENT_GAP_MS : MIN_GAP_MS
   const [low, high] = candidate.window || [candidate.pref, candidate.pref]
   const offsets = [0]
   for (let o = PLACE_STEP; candidate.pref - o >= low || candidate.pref + o <= high; o += PLACE_STEP) offsets.push(-o, o)
   for (const o of offsets) {
     const minutes = candidate.pref + o
     if (minutes < low || minutes > high) continue
-    if (minutes < f.times.wake || minutes > f.times.bed) continue      // quiet hours
+    if (minutes < f.times.wake || (!experiment && minutes > f.times.bed)) continue      // quiet hours
     const at = atMinutes(f.now, day, minutes)
     if (at.getTime() <= nowMs) continue
-    if (taken.some(t => Math.abs(t - at.getTime()) < MIN_GAP_MS)) continue
+    if (taken.some(t => Math.abs(t - at.getTime()) < gap)) continue
     return at
   }
   return null
@@ -339,7 +367,7 @@ const slotOf = (c, at, day) => ({
   at, day, date: format(at, 'yyyy-MM-dd'),
   title: c.title, body: c.body, why: c.why,
   channel: c.channel, route: c.route,
-  ai: !!c.ai, purpose: c.purpose || null, facts: c.facts || {},
+  ai: !!c.ai, purpose: c.purpose || null, facts: c.facts || {}, action: c.action || null,
 })
 
 function rank(candidates, ctx, nowMs) {
@@ -445,12 +473,16 @@ export function planSlots(f, ctx = {}) {
         if (throttledToday) cap = 0
         const ranked = rank(nudgesFor(f, day, context).filter(c => c.detail === 'experiment' ? !rest.off.has(c.trigger) : !blocked(c.trigger)), context, nowMs)
         // The habit-day reminder is placed first and outside the day's budget (it also uses one slot of it)
-        const experiment = ranked.find(c => c.detail === 'experiment')
-        if (experiment && f.mode !== 'quiet') {      // quiet mode promises nothing beyond its reminders
-          const at = place(experiment, f, day, taken, nowMs)
-          if (at) { daySlots.push(slotOf(experiment, at, day)); taken.push(at.getTime()); cap-- }
+        const experiments = ranked.filter(c => c.detail === 'experiment')
+        if (experiments.length && f.mode !== 'quiet') {      // quiet mode promises nothing beyond its reminders
+          let used = false
+          for (const experiment of experiments) {
+            const at = place(experiment, f, day, taken, nowMs)
+            if (at) { daySlots.push(slotOf(experiment, at, day)); taken.push(at.getTime()); used = true }
+          }
+          if (used) cap--
         }
-        const candidates = ranked.filter(c => c !== experiment)
+        const candidates = ranked.filter(c => c.detail !== 'experiment')
         for (const c of candidates) {
           if (cap <= 0) break
           const at = place(c, f, day, taken, nowMs)

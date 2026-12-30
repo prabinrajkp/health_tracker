@@ -37,7 +37,7 @@ Same simulation, same invented people:
 | A clear difference called when there is none (no drift) | 10% | **5%** |
 | … with slight drift | 16% | **5%** |
 | … with strong drift | 31% | **5%** |
-| A real effect of 1.2 standard deviations found, at 80% adherence | about 2 in 3 | about 2 in 3 |
+| A real effect of 1.2 standard deviations found, at 80% adherence, if the habit never happens on a normal day | about 2 in 3 | about 2 in 3 |
 
 Fewer pairs find fewer real effects (about half at 10 pairs), so the test is 14 pairs, 28 days. Only **half of those days ask anything of you**.
 
@@ -146,7 +146,7 @@ An experiment **never changes scoring**: it writes nothing to `personal_targets`
 
 ## What shipped in v4.44
 
-Everything above is in the app. The numbers in the table are from the build's own analysis function (`analysePairs`), 1,500 invented people each, so they are the real rates and not a sketch: a false "clear difference" **5.3%** at every level of drift, and a 1.2-standard-deviation effect at 80% adherence found **66%** of the time (82% at 1.5, 39% at 0.8). The test suite runs the same simulation and fails if false results pass 7.5% or a real effect falls under 60%.
+Everything above is in the app. The numbers in the table are from the build's own analysis function (`analysePairs`), 1,500 invented people each, so they are the real rates and not a sketch: a false "clear difference" **5.3%** at every level of drift, and a 1.2-standard-deviation effect at 80% adherence found **66%** of the time (82% at 1.5, 39% at 0.8). **That assumes the habit never happens on a normal day.** When it does, and carries the effect, the same effect is found about half the time at a 10% slip and a third at 25%; and the result card's "a test this size finds differences of about X" is understated by the same factor. See [experiments_within_reach_plan.md](experiments_within_reach_plan.md), which also fixes the card. The test suite runs the same simulation and fails if false results pass 7.5% or a real effect falls under 60%.
 
 ### Where the build differs from the plan
 

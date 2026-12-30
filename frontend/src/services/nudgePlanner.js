@@ -97,6 +97,14 @@ const toNotification = (slot, id) => ({
   extra: { key: slot.key, route: slot.route },
 })
 
+// A last call is worth showing only until its cutoff: an alarm that arrives later says nothing (epoch ms, 0 = no limit)
+function notAfterOf(slot) {
+  const late = slot.action?.lateMin
+  if (late == null) return 0
+  const midnight = new Date(slot.at); midnight.setHours(0, 0, 0, 0)
+  return midnight.getTime() + late * 60000
+}
+
 // ── Plan ──────────────────────────────────────────────────────────────────────
 let queue = Promise.resolve()
 let aiBusy = false
@@ -153,7 +161,22 @@ async function run({ requestPermission = false, skipAi = false } = {}) {
   if (native) {
     const ids = Array.from({ length: MAX_IDS }, (_, i) => ({ id: BASE_ID + i }))
     await LocalNotifications.cancel({ notifications: ids })
-    if (slots.length) await LocalNotifications.schedule({ notifications: slots.map((s, i) => toNotification(s, BASE_ID + i)) })
+    // A reminder with a button (an experiment's last call) is booked by the app's own Android code, so the
+    // button can write to the logs' inbox with the app closed. If that is unavailable it goes out plain.
+    const withButton = slots.map((s, i) => ({ s, i })).filter(({ s }) => s.action)
+    let booked = false
+    try {
+      await NudgeBackground.cancelActions()
+      if (withButton.length) {
+        await NudgeBackground.scheduleActions({ items: withButton.map(({ s, i }) => ({
+          id: BASE_ID + i, at: s.at.getTime(), title: s.title, body: s.body, channel: s.channel, route: s.route, key: s.key,
+          actionType: s.action.type, actionTitle: s.action.title, minutes: s.action.minutes || 0, notAfter: notAfterOf(s),
+        })) })
+      }
+      booked = true
+    } catch (e) { console.warn('[Nudges:buttons]', e) }
+    const plain = slots.map((s, i) => ({ s, i })).filter(({ s }) => !s.action || !booked)
+    if (plain.length) await LocalNotifications.schedule({ notifications: plain.map(({ s, i }) => toNotification(s, BASE_ID + i)) })
   }
 
   await db.nudge_log.where('status').equals('pending').delete()

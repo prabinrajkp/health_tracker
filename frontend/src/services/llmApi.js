@@ -361,7 +361,7 @@ export function nudgeRequests(prompt, schema, config) {
   return (groq.length && or.length ? [groq[0], or[0]] : requests).slice(0, NUDGE_ATTEMPTS)
 }
 
-export async function completeNudges(prompt, schema, config) {
+export async function completeNudges(prompt, schema, config, feature = 'nudges') {
   const reasons = []
   for (const r of nudgeRequests(prompt, schema, config)) {
     const key = r.keyName === 'groq' ? config.groq_api_key : config.openrouter_api_key
@@ -371,7 +371,7 @@ export async function completeNudges(prompt, schema, config) {
     }
     try {
       const { model, messages, temperature, max_tokens, ...extra } = r.body
-      const text = await callChat(r.url, key, model, prompt, { temperature, maxTokens: max_tokens, timeoutMs: NUDGE_TIMEOUT_MS, extra, feature: 'nudges' })
+      const text = await callChat(r.url, key, model, prompt, { temperature, maxTokens: max_tokens, timeoutMs: NUDGE_TIMEOUT_MS, extra, feature })
       return { text, provider: r.keyName, model }
     } catch (e) {
       reasons.push(r.keyName === 'openrouter' && e.status === 404 ? 'no_private_model' : e.status === 429 ? 'rate_limited' : 'failed')

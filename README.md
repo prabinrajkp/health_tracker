@@ -81,7 +81,7 @@ The Android back button closes whatever is on top first (a sheet, a pop-up, a st
 ### Today
 - Score, grade (S/A/B/C/D/F) and the four category bars: Diet · Fasting · Workout · Sleep
 - One **Next** card: the most useful thing left to do today. Tapping it opens the place to do it
-- Any penalty already applied (late dinner, a very late night) shown under it, and, while an experiment runs, one row saying whether today is a habit day or a normal day
+- Any penalty already applied (late dinner, a very late night) shown under it, and, while an experiment runs, a strip that opens a sheet for today: what it asks, one-tap actions (starting dinner, a walk, the sleep timer) and "not today"
 - A drinks card with a glass that fills: one tap adds a glass of water, and tapping the card opens the full drinks sheet
 - A sleep timer button: start it at bedtime, stop it when you wake
 - Four log buttons with done-state: Meal · Move · Sleep · Weight
@@ -99,7 +99,7 @@ The Android back button closes whatever is on top first (a sheet, a pop-up, a st
 - **Week:** average score, average net calories with a bar for each complete day, one **What to fix**, and a **Why** card with wins and costs
 - **Month:** colour-coded calendar first; tap a day for full detail and share it as a PNG; average net calories; **Expected vs actual**, which compares your logs with your weight trend after about 3 weeks and offers a corrected maintenance figure; month insights behind one expander
 - **Trends:** line or stacked score chart, Meal Insights, and all-time stats
-- **Patterns:** your usual bedtime, wake time and dinner, the shape of your week, your weight forecast and how things are going, all worked out on the phone. It also offers **experiments**: four weeks of coin-flip days that test one habit (an earlier dinner, a walk after dinner, an earlier night) against your own logs, with a result that is allowed to say "nothing clear"
+- **Patterns:** your usual bedtime, wake time and dinner, the shape of your week, your weight forecast and how things are going, all worked out on the phone. It also offers **experiments**: four weeks of coin-flip days that test one habit (an earlier dinner, a walk after dinner, an earlier night) against your own logs, with a result that is allowed to say "nothing clear". Times and plans come from your own last 28 days, each test says whether four weeks could show anything for you, and a habit-day last call can carry a button that works with the app closed
 
 ### Profile
 - Level and XP, streak, the next badge closest to unlocking, today's and this week's goals, earned badges
@@ -163,14 +163,14 @@ The script will:
 
 **Option A — USB (fastest):**
 ```bash
-adb install health-quest-v4.44-debug.apk
+adb install health-quest-v4.45-debug.apk
 ```
 
 **Option B — WiFi (same network):**
 ```bash
 python3 -m http.server 9999 --directory .
 ```
-Then open `http://<your-pc-ip>:9999/health-quest-v4.44-debug.apk` on your phone and tap to install.
+Then open `http://<your-pc-ip>:9999/health-quest-v4.45-debug.apk` on your phone and tap to install.
 
 > Settings → Apps → Install unknown apps → enable for your browser
 

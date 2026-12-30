@@ -12,8 +12,9 @@ import { DayDetailPanel } from '../components/DayDetail'
 import { getDiet, getWorkout, getSleep, getWeightEntry, getDayKind, markSickDays, unmarkSickDays, getMissedDays, getLatestWeight, saveConfig, saveGoalEntry, getPersonal, getScoresRange } from '../api/client'
 import TodayPrompt from '../components/TodayPrompt'
 import { choosePrompt, loadPromptContext } from '../services/prompts'
-import { getExperimentToday } from '../services/experimentStore'
-import { lcFirst } from '../services/experiments'
+import { getExperimentToday, readyExperiment } from '../services/experimentStore'
+import { lcFirst, shouldAutoOpen } from '../services/experiments'
+import ExperimentSheet from '../components/ExperimentSheet'
 import { refreshPersonalTargets } from '../services/localStore'
 import { betterThanShare } from '../services/rhythms'
 import { BODY_GOALS, UNDERWEIGHT_BMI, planOn, goalHistory, fastingCounts, defaultPace, defaultFasting } from '../services/bodyGoal'
@@ -202,6 +203,8 @@ export default function Today() {
   const [better, setBetter]               = useState(null)
   const [prompt, setPrompt]               = useState(null)
   const [experiment, setExperiment]       = useState(null)   // today's draw in a running experiment
+  const [readyExp, setReadyExp]           = useState(null)   // a finished experiment waiting for its result
+  const [expSheet, setExpSheet]           = useState({ open: false, mode: 'auto', key: null })
   const sickToday = dayKind !== null
   const [missed, setMissed]               = useState({ days: [], gapStart: null })
   const [answered, setAnswered]           = useState({ unwell: readKey(UNWELL_KEY), catchUp: readKey(CATCH_UP_KEY) })
@@ -213,6 +216,7 @@ export default function Today() {
     ])
     setLogs({ diet, workout, sleep, yesterdayDiet, weight })
     getExperimentToday().then(setExperiment).catch(() => setExperiment(null))
+    readyExperiment().then(setReadyExp).catch(() => setReadyExp(null))
   }
 
   const loadSick = async () => {
@@ -365,6 +369,37 @@ export default function Today() {
     openAddMeal(meal === 'now' ? null : meal)
     setSearchParams({}, { replace: true })
   }, [searchParams])
+
+  const openExpSheet = (mode = 'auto', key = null) => setExpSheet({ open: true, mode, key })
+  const expChanged = async () => {
+    setTimerStart(getSleepTimerStart())
+    await refreshAll(); await loadLogs(); loadPrompt()
+  }
+  // A notification or a Today question opens the sheet: ?experiment=1 for today's day or the result, ?experiment=plan to start one
+  useEffect(() => {
+    const e = searchParams.get('experiment')
+    if (!e) return
+    openExpSheet(e === 'plan' ? 'plan' : 'auto', searchParams.get('key') || null)
+    setSearchParams({}, { replace: true })
+  }, [searchParams])
+  // On a habit day the sheet opens once by itself, never over another sheet
+  const anotherSheet = addMealOpen || drinksOpen || detailOpen || expSheet.open
+  useEffect(() => {
+    const maybeOpen = () => {
+      if (!experiment) return
+      const now = new Date()
+      let shown = false
+      try { shown = localStorage.getItem(`hq-exp-sheet-${today}`) === '1' } catch {}
+      if (shouldAutoOpen({ view: experiment, nowMin: now.getHours() * 60 + now.getMinutes(), exp: experiment.exp, shownToday: shown, sheetOpen: anotherSheet })) {
+        try { localStorage.setItem(`hq-exp-sheet-${today}`, '1') } catch {}
+        openExpSheet('auto')
+      }
+    }
+    maybeOpen()
+    const onVisible = () => { if (document.visibilityState === 'visible') maybeOpen() }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [experiment, anotherSheet])
 
   const runAction = (target) => {
     if (target.type === 'meal') openAddMeal(target.category)
@@ -519,19 +554,23 @@ export default function Today() {
               <p className="text-sm text-text-secondary">{p.label} cost <span className="font-semibold text-danger">{p.amount} pts</span></p>
             </div>
           ))}
-          {experiment && (
-            <button onClick={() => runAction(experiment.openTarget === 'dinner' ? { type: 'meal', category: 'dinner' } : { type: 'log', tab: experiment.openTarget })}
-              className="w-full flex items-center gap-2 px-4 py-2.5 border-t border-surface-border text-left active:opacity-70">
-              <FlaskConical size={14} className="text-text-secondary shrink-0" />
-              <span className="flex-1 min-w-0 text-sm text-text-secondary">
-                Experiment · <span className="font-semibold text-text-primary">{experiment.role === 'habit' ? 'habit day' : 'normal day'}</span>: {lcFirst(experiment.text)}
-              </span>
-              {experiment.done === true && <Check size={14} className="text-success shrink-0" />}
-            </button>
-          )}
         </section>
         )}
           </>
+        )}
+
+        {/* ── An experiment: its own slim strip, so a question above can never hide it ── */}
+        {!sickToday && (readyExp || experiment) && (
+          <button onClick={() => openExpSheet()} className="card w-full flex items-center gap-3 py-3 text-left active:opacity-70">
+            <FlaskConical size={16} className="text-brand-light shrink-0" />
+            <span className="flex-1 min-w-0 text-sm text-text-secondary">
+              {readyExp
+                ? <>Your experiment has finished · <span className="font-semibold text-text-primary">See the result</span></>
+                : <>Experiment · <span className="font-semibold text-text-primary">{experiment.role === 'habit' ? 'habit day' : 'normal day'}</span>: {lcFirst(experiment.text)}{experiment.role === 'habit' && experiment.declined && experiment.phase !== 'done' ? ' · skipped today' : experiment.role === 'habit' && experiment.phase === 'open' && experiment.left != null ? ` · ${experiment.left >= 60 ? `${Math.floor(experiment.left / 60)} h ${experiment.left % 60} min` : `${experiment.left} min`} left` : ''}</>}
+            </span>
+            {!readyExp && experiment.done === true && <Check size={14} className="text-success shrink-0" />}
+            <ChevronRight size={16} className="text-text-muted shrink-0" />
+          </button>
         )}
 
         {/* ── 3. Drinks — the most frequent log of the day, one tap away ────── */}
@@ -547,7 +586,7 @@ export default function Today() {
             <LogButton Icon={Utensils} label="Meal" status={`${mealsLogged} of 3`} done={mealsLogged === 3}
               onClick={() => openAddMeal()} />
             <LogButton Icon={Footprints} label="Move"
-              status={steps >= 1000 ? `${(steps / 1000).toFixed(1)}k` : steps > 0 ? String(steps) : 'Not yet'} done={moveDone}
+              status={steps >= 1000 ? `${(steps / 1000).toFixed(1)}k` : steps > 0 ? String(steps) : logs.workout?.post_dinner_walk ? 'Walked' : logs.workout?.exercise_done ? 'Workout' : 'Not yet'} done={moveDone}
               onClick={() => openTab('/log?tab=move')} />
             <LogButton Icon={Moon} label="Sleep" status={sleepDone ? 'Logged' : 'Not yet'} done={sleepDone}
               onClick={() => openTab('/log?tab=sleep')} />
@@ -556,6 +595,8 @@ export default function Today() {
           </div>
         </section>
       </div>
+
+      <ExperimentSheet open={expSheet.open} mode={expSheet.mode} offerKey={expSheet.key} onClose={() => setExpSheet(x => ({ ...x, open: false }))} onGo={runAction} onChanged={expChanged} />
 
       <BottomSheet open={detailOpen} onClose={() => setDetailOpen(false)} title="Today in detail">
         <div className="px-4 py-4">

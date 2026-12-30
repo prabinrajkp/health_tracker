@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { planSlots } from '../nudgeEngine.js'
 import { deriveFacts } from '../nudgeFacts.js'
 import { DEFAULT_WEIGHTS } from '../db.js'
-import { makeSchedule } from '../experiments'
+import { makeSchedule, readyDate } from '../experiments'
 
 // Tuesday 3 Nov 2026, 9 AM. The test starts the next day, so day 1 is Wednesday 4 Nov.
 const NOW = new Date(2026, 10, 3, 9, 0)
@@ -33,20 +33,31 @@ describe('the habit-day reminder', () => {
   })
 
   it('looks the day up from the coin, three days ahead, not from today', () => {
-    const booked = habitSlots({ experiment: JSON.stringify(exp) }).map(s => s.date).sort()
+    const booked = [...new Set(habitSlots({ experiment: JSON.stringify(exp) }).map(s => s.date))].sort()
     const expected = [1, 2].map(addDays).filter(isHabit)   // the horizon is today and the next two days
     expect(booked).toEqual(expected)
   })
 
-  it('says the habit in plain words, before the cutoff, and is never reworded', () => {
-    const s = habitSlots({ experiment: JSON.stringify(exp) })[0]
-    expect(s.body).toBe('Dinner by 9:15 PM.')
-    expect(s.ai).toBe(false)
-    const at = new Date(s.at)
-    // Aimed an hour ahead; the engine keeps reminders two hours apart, so it may move earlier in the day
-    const minutes = at.getHours() * 60 + at.getMinutes()
-    expect(minutes).toBeGreaterThanOrEqual(15 * 60)
-    expect(minutes).toBeLessThan(21 * 60 + 15)
+  it('sends a heads-up for planning and a last call for doing, in that order, on each habit day', () => {
+    const day = habitSlots({ experiment: JSON.stringify(exp) }).filter(s => s.date === [1, 2].map(addDays).find(isHabit))
+    expect(day.map(s => s.kind || s.title)).toEqual(expect.arrayContaining(['Tonight is a habit day', 'Dinner by 9:15 PM']))
+    const [first, second] = [...day].sort((a, b) => a.at - b.at)
+    expect(first.title).toBe('Tonight is a habit day')
+    expect(second.title).toBe('Dinner by 9:15 PM')
+    expect(second.body).toBe('55 minutes to go.')
+  })
+
+  it('words only the heads-up by AI, and puts the button on the last call', () => {
+    const day = habitSlots({ experiment: JSON.stringify(exp) })
+    const heads = day.find(s => s.title === 'Tonight is a habit day'), last = day.find(s => s.title === 'Dinner by 9:15 PM')
+    expect(heads.ai).toBe(true)
+    expect(heads.action).toBeNull()
+    expect(last.ai).toBe(false)
+    expect(last.action).toMatchObject({ type: 'exp_dinner', title: 'Starting dinner now' })
+    // the last call is aimed 55 minutes before the cutoff and kept close to it
+    const m = new Date(last.at).getHours() * 60 + new Date(last.at).getMinutes()
+    expect(m).toBeGreaterThanOrEqual(21 * 60 + 15 - 55 - 15)
+    expect(m).toBeLessThanOrEqual(21 * 60 + 15 - 55 + 10)
   })
 
   it('sends nothing without an experiment, and nothing in quiet mode', () => {
@@ -73,7 +84,7 @@ describe('the habit-day reminder', () => {
     const expected = [1, 2].map(addDays).filter(isHabit)
     const recent = [{ trigger: 'if_then', at: NOW.getTime() - 3600e3 }, { trigger: 'if_then', at: NOW.getTime() - 20 * 3600e3 }, { trigger: 'if_then', at: NOW.getTime() - 40 * 3600e3 }]
     const slots = planSlots(deriveFacts({ ...raw({ experiment: JSON.stringify(exp) }), ...walker() }, NOW), { recent })
-    const booked = slots.filter(s => s.trigger === 'if_then' && s.detail === 'experiment').map(s => s.date).sort()
+    const booked = [...new Set(slots.filter(s => s.trigger === 'if_then' && s.detail === 'experiment').map(s => s.date))].sort()
     expect(booked).toEqual(expected)
     // the competing nudge is there on other days, so the test is not vacuous
     expect(slots.some(s => s.trigger === 'steps')).toBe(true)
@@ -96,5 +107,59 @@ describe('the habit-day reminder', () => {
     const walk = { ...exp, key: 'dinner_walk' }
     const slots = planSlots(deriveFacts(raw({ experiment: JSON.stringify(walk) }), NOW), {})
     expect(slots.filter(s => s.trigger === 'dinner').length).toBeGreaterThanOrEqual(6)
+  })
+
+  it('is silent for a day the person said "not today", and when reminders are switched off', () => {
+    const date = [1, 2].map(addDays).find(isHabit)
+    expect(habitSlots({ experiment: JSON.stringify({ ...exp, declined: [date] }) }).some(s => s.date === date)).toBe(false)
+    expect(habitSlots({ experiment: JSON.stringify({ ...exp, reminders: false }) })).toHaveLength(0)
+  })
+
+  it('drops the usual bedtime reminder on an early-night habit day, so the last call has room', () => {
+    const night = { ...exp, key: 'early_night', cutoffMin: 24 * 60 }
+    const slots = planSlots(deriveFacts(raw({ experiment: JSON.stringify(night) }), NOW), {})
+    const dates = [0, 1, 2].map(addDays)
+    for (const date of dates) {
+      const bedtime = slots.some(s => s.trigger === 'bedtime' && s.date === date)
+      expect(bedtime).toBe(!isHabit(date))
+    }
+    // a day when the person already started the sleep timer is not reminded either
+    const last = slots.find(s => s.detail === 'experiment' && s.title.startsWith('Asleep by'))
+    if (last) expect(last.action).toMatchObject({ type: 'sleep_start' })
+  })
+
+  it('books a result-ready note for the morning after the last pair, only when no day was lost', () => {
+    const ready = readyDate(exp)
+    const near = { ...exp, start: addDays(-28) }        // so that the result date falls inside the horizon
+    const nd = readyDate(near)
+    const make = (e, extra = {}) => planSlots(deriveFacts({ ...raw({ experiment: JSON.stringify(e) }), ...extra }, NOW), {}).filter(s => s.kind === 'result' || s.title === 'Your experiment has finished')
+    expect(nd >= addDays(0) && nd <= addDays(2)).toBe(true)
+    expect(make(near).length).toBe(1)
+    expect(make({ ...near, away: [addDays(-20)] })).toHaveLength(0)
+    expect(make(near, { sick: [{ date: addDays(-10) }] })).toHaveLength(0)
+    expect(ready > nd).toBe(true)
+  })
+})
+
+describe('the last call is never dropped for sitting near another reminder', () => {
+  const lastCalls = (e, config) => habitSlots({ experiment: JSON.stringify(e), ...config }).filter(s => s.kind === 'last_call' || /to go\.$/.test(s.body))
+  const sch = (e) => makeSchedule(e.seed, e.start)
+  it('keeps a 9 PM-ish last call beside a 10:30 PM bedtime reminder', () => {
+    const late = { ...exp, cutoffMin: 22 * 60 }                                  // last call about 9:05 PM
+    const got = lastCalls(late, { bed_time: '23:00' })
+    expect(got.length).toBeGreaterThan(0)
+    for (const s of got) { const m = s.at.getHours() * 60 + s.at.getMinutes(); expect(m).toBeGreaterThanOrEqual(22 * 60 - 55 - 15); expect(m).toBeLessThanOrEqual(22 * 60 - 55 + 10) }
+  })
+  it('keeps an early-night last call that falls after the bedtime the person typed in', () => {
+    const night = { v: 2, key: 'early_night', seed: 4242, cutoffMin: 24 * 60 + 15, guess: null, start: '2026-11-04' }   // asleep by 12:15 AM, last call 11:30 PM
+    const got = habitSlots({ experiment: JSON.stringify(night), bed_time: '23:00' }).filter(s => /to go\.$/.test(s.body))
+    expect(got.length).toBeGreaterThan(0)
+    expect(sch(night).some(p => p.habitDay === got[0].date)).toBe(true)
+  })
+  it('still keeps the other reminders two hours apart from each other', () => {
+    const all = planSlots(deriveFacts({ ...raw({ experiment: JSON.stringify({ ...exp, cutoffMin: 22 * 60 }), bed_time: '23:00' }) }, NOW), {})
+    const plain = all.filter(s => s.detail !== 'experiment' && s.trigger !== 'comeback').sort((a, b) => a.at - b.at)
+    const nudges = plain.filter(s => !['bedtime', 'dinner'].includes(s.trigger))
+    for (let i = 1; i < nudges.length; i++) if (nudges[i].date === nudges[i - 1].date) expect(nudges[i].at - nudges[i - 1].at).toBeGreaterThanOrEqual(2 * 3600000)
   })
 })

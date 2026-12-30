@@ -40,6 +40,7 @@
 
         <!-- Shows notifications the background nudge writer reworded -->
         <receiver android:name=".NudgeAlarmReceiver" android:exported="false" />
+        <receiver android:name=".ExperimentActionReceiver" android:exported="false" />
 
         <!-- Home-screen widgets. Today keeps the original class name, so a placed widget upgrades in place -->
         <receiver
@@ -152,6 +153,9 @@
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- A last call must arrive before its cutoff, so it is booked as an exact alarm -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
 
     <!-- Allow the app to see Health Connect package -->

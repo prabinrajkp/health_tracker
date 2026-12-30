@@ -25,6 +25,7 @@ export const FEATURE_LABELS = {
   exercise_names: 'Exercise names',
   nudges: 'Nudges',
   nudges_background: 'Nudges, in the background',
+  experiments: 'Experiments',
   other: 'Other',
 }
 const FEATURE_ORDER = Object.keys(FEATURE_LABELS)

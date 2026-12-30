@@ -16,6 +16,7 @@ export const MIN_PAIRS    = 8     // fewer than 6 cannot reach p < 0.05; 8 leave
 export const MIN_HABIT_RATE = 0.6 // the habit was done on this share of habit days
 export const MIN_GAP        = 0.3 // and this much more often than on normal days
 export const REST_DAYS      = 3   // quiet days after a sick day or a finished test
+export const MAX_AWAY       = 3   // pairs a person may set aside ahead: the spares
 
 export const ymd = (d) => format(d, 'yyyy-MM-dd')
 // "Dinner by 9:15 PM" in the middle of a sentence: only the first letter changes
@@ -119,13 +120,14 @@ export function lookups(raw = {}) {
 export function pairStates(exp, raw, today, aside = new Set()) {
   const kind = KINDS[exp.key]
   const L = lookups(raw)
+  const asideAll = new Set([...aside, ...(exp.away || [])])
   return makeSchedule(exp.seed, exp.start).map(p => {
     const [a, b] = p.days
     const lastOutcome = shift(b, 1)
     const stepsKind = exp.key === 'early_night'
     if (stepsKind ? lastOutcome >= today : lastOutcome > today) return { ...p, state: 'pending' }
     const touched = [a, b, shift(a, 1), shift(b, 1)]
-    if (touched.some(d => aside.has(d))) return { ...p, state: 'lost', why: 'aside' }
+    if (touched.some(d => asideAll.has(d))) return { ...p, state: 'lost', why: 'aside' }
     const habit = kind.outcome(L, p.habitDay, today), normal = kind.outcome(L, p.normalDay, today)
     // The night that ends today may simply not be logged yet
     if (habit == null || normal == null) return { ...p, state: lastOutcome === today && !stepsKind ? 'pending' : 'lost', why: 'missing' }
@@ -201,7 +203,9 @@ export function analysePairs(usable, key) {
   return {
     ...base, ending: clear ? 'clear' : 'none', direction: gain > 0 ? 'better' : gain < 0 ? 'worse' : 'none',
     meanHabit: mean(pairs.map(x => x.habit)), meanNormal: mean(pairs.map(x => x.normal)),
-    diff: m, ci, p, detectable: 2.8 * s / Math.sqrt(n),
+    diff: m, ci, p, detectableOnPaper: 2.8 * s / Math.sqrt(n),
+    // Larger when the habit was not done on every habit day, or was also done on normal days
+    detectable: (2.8 * s / Math.sqrt(n)) / Math.max(0.2, (habitRate ?? 1) - (normalRate ?? 0)),
     // The better end of the likely range: the most a gain could plausibly be
     ceiling: kind.better > 0 ? ci[1] : -ci[0],
     pairs: pairs.map(x => ({ habitDay: x.habitDay, normalDay: x.normalDay, habit: x.habit, normal: x.normal, habitDone: x.habitDone })),
@@ -274,8 +278,8 @@ export function offersFor({ config = {}, diets = [], workouts = [], sleeps = [],
 
 // ── Starting and the day's view ──────────────────────────────────────────────
 /** The stored description of a running test. The day after `now` is day 1. */
-export function newExperiment({ key, cutoffMin = null, guess = null, now = new Date(), seed = Math.floor(Math.random() * 2 ** 31) }) {
-  return { v: 2, key, seed, cutoffMin, guess, start: shift(ymd(now), 1), startedAt: now.toISOString() }
+export function newExperiment({ key, cutoffMin = null, guess = null, plan = null, now = new Date(), seed = Math.floor(Math.random() * 2 ** 31) }) {
+  return { v: 2, key, seed, cutoffMin, guess, plan, start: shift(ymd(now), 1), startedAt: now.toISOString(), away: [], declined: [], reminders: true, popup: true }
 }
 
 export function parseExperiment(raw) {
@@ -285,28 +289,126 @@ export function parseExperiment(raw) {
   } catch { return null }
 }
 
-/** What today asks of a person who is running a test. null when it is not their test day. */
-export function todayView(exp, raw, today) {
+/**
+ * What today asks of a person who is running a test. null when it is not their test day.
+ * `nowMin` is the time of day in minutes (to say how long is left); `timerStartMs` is a sleep timer started
+ * tonight, which is how an earlier night is seen before the morning log exists.
+ */
+export function todayView(exp, raw, today, nowMin = null, timerStartMs = null) {
   const role = roleOn(exp, today)
   if (!role) return null
   const kind = KINDS[exp.key]
   const L = lookups(raw)
-  const done = role === 'habit' ? kind.habit(L, today, exp) : null
+  const habit = role === 'habit'
+  let done = habit ? kind.habit(L, today, exp) : null
+  if (habit && exp.key === 'early_night' && done == null && timerStartMs) {
+    const t = new Date(timerStartMs), m = t.getHours() * 60 + t.getMinutes()
+    done = asNight(m) <= exp.cutoffMin
+  }
+  const plan = exp.plan || {}
+  let phase = null, left = null
+  if (habit) {
+    if (done) phase = 'done'
+    else if (exp.key === 'dinner_walk') phase = nowMin != null && plan.walkUntilMin != null && nowMin > plan.walkUntilMin ? 'past' : 'open'
+    else if (nowMin != null && exp.cutoffMin != null) {
+      const cur = exp.key === 'early_night' && nowMin < 12 * 60 ? nowMin + 1440 : nowMin
+      left = exp.cutoffMin - cur
+      phase = left < 0 ? 'past' : 'open'
+    } else phase = 'open'
+  }
   return {
-    role, key: exp.key, done,
-    text: role === 'habit' ? habitText(exp.key, exp.cutoffMin) : normalText(exp.key),
+    role, key: exp.key, done, phase, left, declined: (exp.declined || []).includes(today),
+    cutoffMin: exp.cutoffMin ?? null, plan,
+    text: habit ? habitText(exp.key, exp.cutoffMin) : normalText(exp.key),
     // Dinner and walk happen this evening; the night is read tomorrow
     openTarget: exp.key === 'early_dinner' ? 'dinner' : exp.key === 'dinner_walk' ? 'move' : 'sleep',
   }
 }
 
-/** The habit-day reminder for a date: the time to send it and what it says, or null. */
-export function habitReminder(exp, date, usualDinnerMin = null) {
-  if (!exp || roleOn(exp, date) !== 'habit') return null
-  const text = habitText(exp.key, exp.cutoffMin)
-  if (exp.key === 'early_dinner') return { pref: Math.max(exp.cutoffMin - 60, 15 * 60), text, route: '/?meal=dinner' }
-  if (exp.key === 'dinner_walk') return { pref: Math.min((usualDinnerMin ?? 20 * 60) + 30, 22 * 60), text: 'Walk for 15 minutes after dinner', route: '/log?tab=move' }
-  return { pref: Math.max(exp.cutoffMin - 60, 20 * 60), text, route: '/' }
+// ── Reminders: a heads-up for planning and a last call for doing ───────────────
+const sentenceTime = (m) => fmtClock(((m % 1440) + 1440) % 1440)
+
+/**
+ * The reminders for a date, in time order. Habit days only, and none once the person said "not today" or
+ * switched reminders off. `plan` (stored with the test) carries the hour from the person's own history.
+ * Each has { kind, pref, window, title, body, route, facts?, action? }. `action` is a button that writes to the logs.
+ */
+export function habitReminders(exp, date) {
+  if (!exp || exp.reminders === false || roleOn(exp, date) !== 'habit' || (exp.declined || []).includes(date)) return []
+  const p = exp.plan || {}
+  const habit = habitText(exp.key, exp.cutoffMin)
+  let last, headsBody, facts = {}
+  if (exp.key === 'early_dinner') {
+    last = { pref: exp.cutoffMin - 55, title: habit, body: '55 minutes to go.', lateMin: exp.cutoffMin - 5, route: '/?experiment=1', action: { type: 'exp_dinner', title: 'Starting dinner now' } }
+    headsBody = `${habit}.${p.hits != null ? ` You have eaten by then on ${p.hits} of your last ${p.n} days, so it is within reach.` : ''}`
+  } else if (exp.key === 'early_night') {
+    last = { pref: exp.cutoffMin - 45, title: habit, body: '45 minutes to go.', lateMin: exp.cutoffMin - 5, route: '/?experiment=1', action: { type: 'sleep_start', title: 'Start sleep timer' } }
+    headsBody = `${habit}.${p.hits != null ? ` You have managed it on ${p.hits} of your last ${p.n} nights.` : ''}`
+  } else {
+    const minutes = p.walkMinutes || 15
+    const after = (p.usualDinnerMin ?? 20 * 60) + 60
+    const until = p.walkUntilMin ?? 22 * 60
+    last = { pref: Math.min(after, until - 30), title: 'Time for your walk', body: `${minutes} minutes after dinner is enough.`, lateMin: until, route: '/?experiment=1', action: { type: 'exp_walk', title: `I walked ${minutes} min`, minutes } }
+    headsBody = `A walk after dinner today. About ${minutes} minutes is enough.`
+  }
+  if (p.hits != null) facts = { cutoff_label: exp.cutoffMin != null ? sentenceTime(exp.cutoffMin) : '', hit_days: p.hits, window_days: p.n }
+  const out = []
+  const headsUp = p.headsUpMin ?? 13 * 60 + 30
+  // A heads-up is for planning: it needs to come well before the last call
+  if (headsUp <= last.pref - 90) {
+    out.push({ kind: 'heads_up', pref: headsUp, window: [headsUp - 30, headsUp + 45], title: exp.key === 'early_dinner' ? 'Tonight is a habit day' : 'Today is a habit day', body: headsBody, route: '/?experiment=1', facts })
+  }
+  out.push({ kind: 'last_call', window: [last.pref - 15, last.pref + 10], ...last })
+  return out
+}
+
+/** The morning the result can first be ready, if no pair is lost: the day after the 14th pair's outcome row */
+export const readyDate = (exp) => shift(exp.start, 2 * PAIRS_NEEDED + 1)
+
+// ── Time off ─────────────────────────────────────────────────────────────────
+export const pairOf = (exp, date) => makeSchedule(exp.seed, exp.start).find(p => p.days.includes(date)) || null
+const awayPairs = (exp) => new Set((exp.away || []).map(d => pairOf(exp, d)?.i).filter(i => i != null))
+export const awayLeft = (exp) => Math.max(0, MAX_AWAY - awayPairs(exp).size)
+
+/**
+ * A date may be set aside only before its pair has started, so the choice cannot depend on the draw (the
+ * draw of a day is seen only on the day). At most MAX_AWAY pairs, the spares.
+ */
+export function canSetAside(exp, date, today) {
+  const pair = pairOf(exp, date)
+  if (!pair) return { ok: false, why: 'outside' }
+  if (pair.days[0] <= today) return { ok: false, why: 'started' }
+  if (!awayPairs(exp).has(pair.i) && awayPairs(exp).size >= MAX_AWAY) return { ok: false, why: 'none_left' }
+  return { ok: true }
+}
+
+// Stored as the pair's second day: a night is read from the sleep row of the next morning, so the first day of a
+// pair would also cost the pair before it its last outcome. The second day costs only its own pair.
+export function withAway(exp, date, today) {
+  const can = canSetAside(exp, date, today)
+  if (!can.ok) return null
+  const pair = pairOf(exp, date)
+  const away = new Set((exp.away || []).filter(d => pairOf(exp, d)?.i !== pair.i))
+  away.add(pair.days[1])
+  return { ...exp, away: [...away].sort() }
+}
+export const withoutAway = (exp, date) => {
+  const pair = pairOf(exp, date)
+  return { ...exp, away: (exp.away || []).filter(d => pairOf(exp, d)?.i !== pair?.i) }
+}
+/** "Not today": closes the day's reminders. It does not move the day: done is still read from the logs. */
+export const withDeclined = (exp, date) => ({ ...exp, declined: [...new Set([...(exp.declined || []), date])] })
+
+// ── When the sheet opens by itself ───────────────────────────────────────────
+/**
+ * Once a habit day, after the heads-up hour and before the day closes, never over another sheet, and only if
+ * the person has not turned it off. A pure rule so it can be tested at any hour.
+ */
+export function shouldAutoOpen({ view, nowMin, exp, shownToday = false, sheetOpen = false }) {
+  if (!view || view.role !== 'habit' || view.done || view.declined || view.phase === 'past') return false
+  if (exp?.popup === false || shownToday || sheetOpen) return false
+  const headsUp = exp?.plan?.headsUpMin ?? 13 * 60 + 30
+  return nowMin >= headsUp - 30
 }
 
 // ── Words for a number ───────────────────────────────────────────────────────

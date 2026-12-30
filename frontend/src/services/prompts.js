@@ -12,16 +12,16 @@ import { sleepWindowBefore } from './personalTargets'
 import { buildFacts } from './nudgeFacts'
 import { toSickSet } from './sickDays'
 import { waterTotals, goalMet } from './hydration'
-import { readyExperiment } from './experimentStore'
+import { readyExperiment, experimentOffer } from './experimentStore'
 
 // Highest first. A night waiting for an answer and a day that may be missing food come before
 // the offers, because they are about something that just happened.
 export const CORRECTION_MIN_CHANGE_KCAL = 150
 
-export const PROMPT_ORDER = ['parked_sleep', 'partial_day', 'experiment_result', 'recalc', 'correction', 'personal', 'reminder', 'rest_offer', 'water', 'drift']
+export const PROMPT_ORDER = ['parked_sleep', 'partial_day', 'experiment_result', 'recalc', 'correction', 'personal', 'reminder', 'rest_offer', 'water', 'drift', 'experiment_offer']
 
 // Days a question stays quiet after "Not now". Questions asked once for good are decided in config.
-export const SNOOZE_DAYS = { recalc: 14, correction: 14, personal: 30, reminder: 30, drift: 14, partial_day: 1, experiment_result: 7 }
+export const SNOOZE_DAYS = { recalc: 14, correction: 14, personal: 30, reminder: 30, drift: 14, partial_day: 1, experiment_result: 7, experiment_offer: 30 }
 
 const KEY = (id) => `hq-ask-${id}`
 const read = (k) => { try { return localStorage.getItem(k) } catch { return null } }
@@ -53,6 +53,7 @@ export function choosePrompt(c, today, store = read) {
     rest_offer: c.restOffer ? c.restOffer : null,
     water: c.waterAsk ? c.waterAsk : null,
     drift: c.drift && !isSnoozed('drift', today, store) ? c.drift : null,
+    experiment_offer: c.experimentOffer && !isSnoozed('experiment_offer', today, store) ? c.experimentOffer : null,
   }
   for (const id of PROMPT_ORDER) if (due[id]) return { id, ...due[id] }
   return null
@@ -68,7 +69,7 @@ export async function loadPromptContext(now = new Date()) {
   const yesterday = ymd(subDays(now, 1))
   const safe = (p, fallback = null) => p.catch(() => fallback)
   const config = await configMap()
-  const [yDays, check, sleepLogs, sickRows, nudgeRows, facts, diets, workouts, waterDays, ready] = await Promise.all([
+  const [yDays, check, sleepLogs, sickRows, nudgeRows, facts, diets, workouts, waterDays, ready, offer] = await Promise.all([
     safe(getEnergyDays(yesterday, yesterday), []),
     config.height_cm ? safe(getMaintenanceCheck()) : Promise.resolve(null),
     safe(db.sleep_logs.where('date').between(ymd(subDays(now, 35)), today, true, false).toArray(), []),
@@ -79,6 +80,8 @@ export async function loadPromptContext(now = new Date()) {
     safe(db.workout_logs.where('date').between(ymd(subDays(now, 42)), today, true, false).toArray(), []),
     safe(db.water_logs.where('date').between(ymd(subDays(now, 30)), today, true, false).toArray(), []),
     safe(readyExperiment(now)),
+    // An optional offer: only worked out once nothing else is due and the person has a month of logs
+    safe(experimentOffer(now)),
   ])
 
   // Calorie numbers are hidden: nothing about calories is asked
@@ -118,5 +121,5 @@ export async function loadPromptContext(now = new Date()) {
 
   const drift = detectDrift({ workouts, diets, aside: toSickSet(sickRows), now })
   const experimentResult = ready ? { key: ready.exp.key } : null
-  return { parked: getParkedSleep(), partialDay, experimentResult, check: calorieCheck, correction, config, sleepLogs, personalOffer, reminder, restOffer, waterAsk, drift, today }
+  return { parked: getParkedSleep(), partialDay, experimentResult, experimentOffer: offer, check: calorieCheck, correction, config, sleepLogs, personalOffer, reminder, restOffer, waterAsk, drift, today }
 }

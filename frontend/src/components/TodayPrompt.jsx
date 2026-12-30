@@ -17,7 +17,7 @@ import { KINDS } from '../services/experiments'
 
 const ICONS = {
   parked_sleep: Moon, partial_day: Utensils, experiment_result: FlaskConical, recalc: Scale, personal: Moon,
-  correction: Scale, reminder: Bell, rest_offer: Sparkles, water: Droplets, drift: Target,
+  correction: Scale, reminder: Bell, rest_offer: Sparkles, water: Droplets, drift: Target, experiment_offer: FlaskConical,
 }
 
 const hhmm = (min) => `${String(Math.floor(min / 60) % 24).padStart(2, '0')}:${String(Math.round(min) % 60).padStart(2, '0')}`
@@ -54,8 +54,16 @@ function describe(prompt, { today, done, navigate }) {
         title: 'Your experiment has finished',
         body: `${KINDS[prompt.key]?.title || 'Your experiment'}: four weeks of coin-flip days. See what your own days said.`,
         yes: 'See the result', no: 'Later',
-        onYes: async () => { snooze('experiment_result', today); navigate('/progress?tab=patterns') },
+        onYes: async () => { snooze('experiment_result', today); navigate('/?experiment=1') },
         onNo: later('experiment_result'),
+      }
+    case 'experiment_offer':
+      return {
+        title: 'Want to test one habit against your own logs?',
+        body: 'Four weeks of coin-flip days. You see what it could show you before you start, and "nothing clear" is a fine answer.',
+        yes: 'See the suggestion', no: 'Not now',
+        onYes: async () => { snooze('experiment_offer', today); navigate(`/?experiment=plan&key=${prompt.key || ''}`) },
+        onNo: later('experiment_offer'),
       }
     case 'recalc': {
       const p = prompt.check.preview

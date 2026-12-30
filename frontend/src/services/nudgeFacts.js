@@ -195,6 +195,7 @@ export function deriveFacts(raw, now = new Date()) {
     quest: weeklyQuest, badge,
     ifThen: currentIfThen(config, now),
     experiment: parseExperiment(config.experiment),
+    experimentLost: (() => { const e = parseExperiment(config.experiment); return !!e && (raw.sick || []).some(s => s.date >= e.start) })(),
     drinks: { ml: raw.waterMl || 0, goalMl: raw.waterGoalMl || 0 },
   }
 }

@@ -151,11 +151,23 @@ export function personalOn(config, date, sleepLogs = []) {
 // null when there is no stepping limit that day: then the fixed rule applies and a dinner from 21:00 costs points.
 export const dinnerLimitOn = (config, date) => personalOn(config, date, [])?.dinnerLimitMin ?? null
 
-// When a day's dinner started: its first item, else the time saved with the meal. This is the time
-// the scoring reads (meal_times.dinner is stamped by the first dinner item).
+// When a day's dinner started, read the way the scoring reads it: the time saved with the meal first
+// (the first dinner item stamps it, and a person can edit it by hand), else the first dinner item.
+// "Starting dinner now" (the experiment sheet) leaves a stamp. A stamp more than an hour before the first dinner
+// item that was really logged was a tap made too early, so the item's time stands in its place. A time a person
+// typed in by hand carries no stamp and is never second-guessed.
+const STALE_STAMP_MIN = 60
 export function dinnerStartOf(diet) {
+  const saved = diet?.meal_times?.dinner || diet?.dinner_time
   const times = (diet?.meal_items || []).filter(i => i.mealType === 'dinner' && i.time).map(i => i.time).sort()
-  return times.length ? times[0] : (diet?.meal_times?.dinner || diet?.dinner_time || null)
+  if (saved) {
+    if (diet.dinner_stamp && diet.dinner_stamp === saved && times.length) {
+      const [sh, sm] = saved.split(':').map(Number), [ih, im] = times[0].split(':').map(Number)
+      if (ih * 60 + im - (sh * 60 + sm) > STALE_STAMP_MIN) return times[0]
+    }
+    return saved
+  }
+  return times.length ? times[0] : null
 }
 
 // Dinner times of recent days, for the start of the stepping target
